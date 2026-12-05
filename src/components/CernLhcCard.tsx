@@ -1,0 +1,160 @@
+import React from 'react';
+import { Magnet, RefreshCw, Sparkles, X } from 'lucide-react';
+import { CernMagneticMode } from '../types/earth';
+
+interface CernLhcCardProps {
+  cernMode: CernMagneticMode;
+  polarityDir: 1 | -1;
+  cernVortexTwist: boolean;
+  cernNullKm: number;
+  navRigVisible: boolean;
+  onSetCernMode: (mode: CernMagneticMode) => void;
+  onToggleVortexTwist: (enabled: boolean) => void;
+  onReversePolarity: () => void;
+  onHideCern: () => void;
+}
+
+export const CernLhcCard: React.FC<CernLhcCardProps> = ({
+  cernMode,
+  polarityDir,
+  cernVortexTwist,
+  cernNullKm,
+  navRigVisible,
+  onSetCernMode,
+  onToggleVortexTwist,
+  onReversePolarity,
+  onHideCern,
+}) => {
+  const blurOnDone = (e: React.SyntheticEvent<HTMLElement>) => {
+    (e.currentTarget as HTMLElement).blur();
+  };
+
+  return (
+    <aside
+      className={`fixed top-[134px] z-20 w-[308px] bg-[#0a1120]/74 border border-sky-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+        navRigVisible ? 'right-[264px]' : 'right-4'
+      }`}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="inline-flex items-center gap-1.5 text-[10.5px] uppercase tracking-wider font-semibold text-sky-300">
+            <Magnet className="w-3.5 h-3.5" />
+            CERN LHC Magnetic Engine
+          </div>
+          <div className="text-sm font-bold text-slate-100 mt-0.5">
+            Large Hadron Collider Ring
+          </div>
+          <div className="text-[10.5px] text-slate-400 font-mono-tabular">
+            46.233° N, 6.056° E · Geneva · Center = N-Pole Axis
+          </div>
+        </div>
+        <button
+          type="button"
+          title="Hide CERN LHC Magnetic Ring"
+          onClick={(e) => {
+            onHideCern();
+            blurOnDone(e);
+          }}
+          className="p-1 rounded-md bg-slate-800/80 border border-slate-600/50 text-slate-300 hover:text-white hover:border-slate-400 cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-1.5">
+        {(
+          [
+            {
+              id: 'oneRing',
+              title: '1 Ring Magnet (Default)',
+              desc: 'Single 27 km LHC ring interacting directly with Earth’s North Pole magnet',
+            },
+            {
+              id: 'twoNested',
+              title: '2 Rings Inside Each Other',
+              desc: 'Coaxial outer LHC & inner SPS rings canceling across the null sheath',
+            },
+            {
+              id: 'fourPole',
+              title: '4×90° Magnets · Middle N-Pole',
+              desc: 'Four 90° detector funnels converging on the central North Pole inertia axis',
+            },
+          ] as const
+        ).map((opt) => {
+          const active = cernMode === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={(e) => {
+                onSetCernMode(opt.id);
+                blurOnDone(e);
+              }}
+              className={`text-left px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                active
+                  ? 'bg-sky-600/30 border-sky-400 text-sky-50'
+                  : 'bg-slate-900/75 border-slate-700/60 text-slate-200 hover:border-sky-400/60'
+              }`}
+            >
+              <div className="font-semibold text-[11.5px]">{opt.title}</div>
+              <div className="text-[10px] text-slate-400 leading-snug mt-0.5">{opt.desc}</div>
+            </button>
+          );
+        })}
+      </div>
+
+      {cernMode === 'oneRing' && (
+        <div className="rounded-lg bg-amber-500/10 border border-amber-400/35 p-2 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-300">
+              <Sparkles className="w-3 h-3" />
+              North Pole Cancellation &amp; Vortices
+            </span>
+            <span className="font-mono-tabular text-[10px] text-amber-200">
+              Null ~{cernNullKm.toLocaleString('en-US')} km N
+            </span>
+          </div>
+          <p className="text-[10px] text-slate-300 leading-snug">
+            CERN’s outer return flux opposes Earth’s North Pole field along the northern meridian, creating an exact{' '}
+            <strong className="text-amber-200">X-point cancellation null (B = 0)</strong> (gold marker). Pure loops split in hyperbolic eddies; azimuthal Birkeland coupling twists the flanks into counter-rotating{' '}
+            <strong className="text-cyan-300">magnetic vortices</strong>.
+          </p>
+          <button
+            type="button"
+            onClick={(e) => {
+              onToggleVortexTwist(!cernVortexTwist);
+              blurOnDone(e);
+            }}
+            className={`w-full py-1 px-2 rounded border text-[10.5px] font-medium cursor-pointer transition-colors ${
+              cernVortexTwist
+                ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-100'
+                : 'bg-slate-800/80 border-slate-600/50 text-slate-300 hover:border-amber-400'
+            }`}
+          >
+            {cernVortexTwist
+              ? 'Helical Vortices: ON (Birkeland Twist + Null)'
+              : 'Pure Biot-Savart: Hairpin Null Only'}
+          </button>
+        </div>
+      )}
+
+      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-700/60">
+        <span className="text-[10.5px] font-mono-tabular">
+          <span className="text-sky-400">North Blue</span> · <span className="text-rose-400">South Red</span>
+        </span>
+        <button
+          type="button"
+          onClick={(e) => {
+            onReversePolarity();
+            blurOnDone(e);
+          }}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800/85 border border-slate-600/50 text-slate-100 hover:border-sky-400 cursor-pointer font-medium"
+        >
+          <RefreshCw className="w-3 h-3" />
+          {polarityDir > 0 ? 'N → S' : 'S → N'}
+        </button>
+      </div>
+    </aside>
+  );
+};

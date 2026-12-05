@@ -1,16 +1,30 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Compass,
+  Eclipse,
   Eye,
   Globe2,
   Magnet,
   MapPin,
+  Moon,
   RefreshCw,
+  Sun,
 } from 'lucide-react';
+import { ECLIPSES } from '../data/eclipses';
+import { LIDAR_ARCHAEOLOGY_SITES } from '../data/lidarSites';
 import { CITIES_BY_CONTINENT, PEAKS, PRESETS, TRENCHES } from '../data/places';
-import { EngineSnapshot, LayerToggles, TerrainMode } from '../types/earth';
+import {
+  CernMagneticMode,
+  EclipseEntry,
+  EngineSnapshot,
+  LayerToggles,
+  MagneticPresetId,
+  TerrainMode,
+} from '../types/earth';
+import { NasaLidarScanCard } from './NasaLidarScanCard';
 
 interface ControlDrawerProps {
   open: boolean;
@@ -18,7 +32,13 @@ interface ControlDrawerProps {
   snap: EngineSnapshot;
   onSelectPlace: (placeId: string) => void;
   onApplyPreset: (presetId: string) => void;
+  onSelectEclipse: (eclipse: EclipseEntry) => void;
+  onJumpLunarPhase: (targetElongDeg: number, offsetDays?: number, lookAtSky?: boolean) => void;
   onSetMode: (mode: TerrainMode) => void;
+  onSetMagnetismEnabled: (enabled: boolean) => void;
+  onSetMagneticPreset: (preset: MagneticPresetId) => void;
+  onSetCernActive: (active: boolean) => void;
+  onSetCernMode: (mode: CernMagneticMode) => void;
   onSetExaggeration: (v: number) => void;
   onSetBandStep: (v: number) => void;
   onSetAgl: (v: number) => void;
@@ -38,7 +58,13 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   snap,
   onSelectPlace,
   onApplyPreset,
+  onSelectEclipse,
+  onJumpLunarPhase,
   onSetMode,
+  onSetMagnetismEnabled,
+  onSetMagneticPreset,
+  onSetCernActive,
+  onSetCernMode,
   onSetExaggeration,
   onSetBandStep,
   onSetAgl,
@@ -51,6 +77,11 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   onToggleEyeView,
   onReversePolarity,
 }) => {
+  const [activeTab, setActiveTab] = useState<'explore' | 'eclipses' | 'lunar'>('explore');
+  const [presetTab, setPresetTab] = useState<'scenic' | 'antarctica' | 'phenomena' | 'eclipse'>('scenic');
+  const [presetsOpen, setPresetsOpen] = useState(true);
+  const [eclipseKindFilter, setEclipseKindFilter] = useState<'all' | 'solar' | 'lunar'>('all');
+
   const blurOnDone = (e: React.SyntheticEvent<HTMLElement>) => {
     (e.currentTarget as HTMLElement).blur();
   };
@@ -67,12 +98,12 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             onToggleOpen();
             blurOnDone(e);
           }}
-          className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#0a1120]/92 text-slate-100 border border-slate-400/25 rounded-lg text-xs font-semibold hover:border-amber-400/60 shadow-lg cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#0a1120]/72 text-slate-100 border border-slate-400/25 rounded-lg text-xs font-semibold hover:border-amber-400/60 shadow-lg cursor-pointer whitespace-nowrap"
         >
           <ChevronRight className="w-4 h-4 text-amber-300" />
           <span>Controls (H)</span>
         </button>
-        <div className="hidden sm:flex items-center gap-2 px-3 py-2 bg-[#0a1120]/85 border border-slate-400/15 rounded-lg text-xs text-slate-300">
+        <div className="hidden sm:flex items-center gap-2 px-3 py-2 bg-[#0a1120]/68 border border-slate-400/15 rounded-lg text-xs text-slate-300">
           <span className="font-medium text-slate-100">{snap.activePresetLabel}</span>
           <span aria-hidden="true" className="text-slate-500">·</span>
           <span className="font-mono-tabular text-amber-300">
@@ -84,11 +115,30 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   }
 
   const scenicPresets = PRESETS.filter((p) => p.group === 'scenic');
+  const antarcticaPresets = PRESETS.filter((p) => p.group === 'antarctica');
   const phenomPresets = PRESETS.filter((p) => p.group === 'phenomena');
+  const eclipsePresets = PRESETS.filter((p) => p.group === 'eclipse');
+  const activePresetList =
+    presetTab === 'scenic'
+      ? scenicPresets
+      : presetTab === 'antarctica'
+        ? antarcticaPresets
+        : presetTab === 'phenomena'
+          ? phenomPresets
+          : eclipsePresets;
+
+  const filteredEclipses = ECLIPSES.filter((el) =>
+    eclipseKindFilter === 'all' ? true : el.kind === eclipseKindFilter
+  );
+  const futureEclipses = filteredEclipses.filter((e) => e.era === 'future');
+  const historicalEclipses = filteredEclipses.filter((e) => e.era === 'historical');
+
+  const inInvisibleZone = snap.sunMoonSepDeg < 14;
+  const phaseAngleDeg = snap.lunarElongDeg;
 
   return (
     <aside
-      className="fixed top-3 left-3 z-20 w-[300px] max-h-[calc(100vh-126px)] flex flex-col bg-[#0a1120]/92 border border-slate-400/20 rounded-xl shadow-2xl pointer-events-auto"
+      className="fixed top-3 left-3 z-20 w-[306px] max-h-[calc(100vh-148px)] flex flex-col bg-[#0a1120]/70 border border-slate-400/20 rounded-xl shadow-2xl pointer-events-auto"
       onPointerDown={(e) => e.stopPropagation()}
     >
       {/* Header */}
@@ -113,241 +163,243 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
         </button>
       </div>
 
-      {/* Scrollable body */}
-      <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-4 text-xs">
-        {/* Projection & Camera */}
-        <section className="space-y-2">
-          <div className="flex gap-1.5">
-            <button
-              type="button"
-              onClick={(e) => {
-                onToggleGlobe();
-                blurOnDone(e);
-              }}
-              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                snap.globeMode
-                  ? 'bg-sky-600/90 text-white border-sky-400'
-                  : 'bg-slate-800/80 text-slate-100 border-slate-600/50 hover:border-sky-400/60'
-              }`}
-            >
-              <Globe2 className="w-3.5 h-3.5" />
-              {snap.globeMode ? 'Back to Flat Disk' : 'Globe Projection'}
-            </button>
-            <button
-              type="button"
-              disabled={snap.globeMode}
-              onClick={(e) => {
-                onToggleFlip();
-                blurOnDone(e);
-              }}
-              className={`px-2.5 py-1.5 rounded-md border font-medium whitespace-nowrap transition-colors ${
-                snap.globeMode
-                  ? 'bg-slate-900/40 text-slate-600 border-slate-800 cursor-not-allowed'
-                  : snap.flipped
-                    ? 'bg-purple-700/80 text-white border-purple-400 cursor-pointer'
-                    : 'bg-slate-800/80 text-slate-200 border-slate-600/50 hover:border-purple-400/60 cursor-pointer'
-              }`}
-            >
-              <RefreshCw className="w-3.5 h-3.5 inline mr-1" />
-              Flip
-            </button>
-          </div>
+      {/* Primary Menu Tabs: Explore | 100% Eclipses | Lunar Phases */}
+      <div className="grid grid-cols-3 gap-1 p-1.5 border-b border-slate-400/15 bg-slate-900/50 shrink-0">
+        <button
+          type="button"
+          onClick={(e) => {
+            setActiveTab('explore');
+            blurOnDone(e);
+          }}
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'explore'
+              ? 'bg-sky-600/85 text-white border border-sky-400/70'
+              : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
+          }`}
+        >
+          <Globe2 className="w-3 h-3 shrink-0" />
+          Explore
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            setActiveTab('eclipses');
+            blurOnDone(e);
+          }}
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'eclipses'
+              ? 'bg-amber-500 text-slate-950 border border-amber-300'
+              : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
+          }`}
+        >
+          <Eclipse className="w-3 h-3 shrink-0" />
+          Eclipses
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            setActiveTab('lunar');
+            blurOnDone(e);
+          }}
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'lunar'
+              ? 'bg-indigo-500 text-white border border-indigo-300'
+              : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
+          }`}
+        >
+          <Moon className="w-3 h-3 shrink-0" />
+          Lunar Phases
+        </button>
+      </div>
 
-          {snap.globeMode && (
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={(e) => {
-                  onGlobeBodyView('moon');
-                  blurOnDone(e);
-                }}
-                className="flex-1 py-1 bg-slate-800/80 text-slate-200 border border-slate-600/50 rounded-md hover:border-sky-400/60 cursor-pointer whitespace-nowrap"
-              >
-                Earth–Moon View
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  onGlobeBodyView('sun');
-                  blurOnDone(e);
-                }}
-                className="flex-1 py-1 bg-slate-800/80 text-slate-200 border border-slate-600/50 rounded-md hover:border-amber-400/60 cursor-pointer whitespace-nowrap"
-              >
-                Sun View
-              </button>
+      {/* Tab Body */}
+      {activeTab === 'lunar' ? (
+        <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-3.5 text-xs">
+          {/* Live Lunar Cycle Card */}
+          <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-600/40 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold text-indigo-300 uppercase tracking-wider">
+                  Current Lunar State
+                </div>
+                <div className="text-sm font-bold text-slate-100 mt-0.5">
+                  {snap.moonPhaseName}
+                </div>
+              </div>
+              <div className="text-right font-mono-tabular">
+                <div className="text-sm font-bold text-amber-300">{snap.moonIllumPct}% lit</div>
+                <div className="text-[10.5px] text-slate-400">
+                  Day {snap.lunarAgeDays.toFixed(1)} / 29.5
+                </div>
+              </div>
             </div>
-          )}
 
-          <div className="grid grid-cols-4 gap-1.5">
-            {(['top', 'tilt', 'edge'] as const).map((v) => (
-              <button
-                key={v}
-                type="button"
-                onClick={(e) => {
-                  onCameraPresetView(v);
-                  blurOnDone(e);
-                }}
-                className="py-1 bg-slate-800/70 text-slate-200 border border-slate-600/40 rounded-md hover:border-slate-400 capitalize cursor-pointer whitespace-nowrap"
-              >
-                {v}
-              </button>
-            ))}
+            {/* Elongation Bar highlighting the Invisible New Moon Window */}
+            <div>
+              <div className="flex justify-between text-[10.5px] font-mono-tabular text-slate-300 mb-1">
+                <span>Sun–Moon Sep: {snap.sunMoonSepDeg.toFixed(1)}°</span>
+                <span>Cycle {phaseAngleDeg.toFixed(0)}°</span>
+              </div>
+              <div className="relative h-2.5 rounded-full bg-slate-800 overflow-hidden border border-slate-700">
+                {/* Highlighted Invisible New Moon Zones near 0° and 360° */}
+                <div
+                  className="absolute inset-y-0 left-0 bg-rose-500/40"
+                  style={{ width: '5%' }}
+                  title="New Moon Invisible Zone (< 14°)"
+                />
+                <div
+                  className="absolute inset-y-0 right-0 bg-rose-500/40"
+                  style={{ width: '5%' }}
+                  title="New Moon Invisible Zone (< 14°)"
+                />
+                <div
+                  className="absolute inset-y-0 w-1.5 bg-amber-300 rounded-full -ml-0.5"
+                  style={{ left: `${(phaseAngleDeg / 360) * 100}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-[10px] text-slate-400 mt-1">
+                <span>New (0°)</span>
+                <span>1st Q</span>
+                <span>Full (180°)</span>
+                <span>Last Q</span>
+                <span>New</span>
+              </div>
+            </div>
+
+            {inInvisibleZone && (
+              <div className="p-2 rounded bg-rose-950/60 border border-rose-400/40 text-[11px] text-rose-200 leading-snug">
+                Currently inside the <span className="font-semibold">New Moon Invisible Window</span>{' '}
+                (elongation &lt; 14°). From Earth&apos;s surface, solar glare hides the dark lunar disc.
+              </div>
+            )}
+          </div>
+
+          {/* Explanation: Why We Don't See the Moon for a Few Days Around New Moon */}
+          <section className="p-2.5 rounded-lg bg-slate-800/65 border border-slate-600/40 space-y-2">
+            <div className="text-[11.5px] font-semibold text-amber-300">
+              Why the Moon Disappears for ~2–4 Days Going Into New Moon
+            </div>
+            <p className="text-[11px] text-slate-300 leading-relaxed">
+              Every ~29.5 days, the Moon passes between Earth and the Sun. For roughly 2 to 4 days centered on New Moon, it becomes invisible to the naked eye for three physical reasons:
+            </p>
+            <ul className="space-y-1.5 text-[11px] text-slate-300 leading-snug">
+              <li>
+                <span className="font-semibold text-slate-100">1. Dark Side Faces Earth:</span> Sunlight hits the far side away from us, leaving the Earth-facing hemisphere completely unlit.
+              </li>
+              <li>
+                <span className="font-semibold text-slate-100">2. Lost in Solar Atmospheric Glare:</span> Because the Moon lies within 0°–15° of the Sun, it travels across the bright daytime sky and sits inside blinding horizon twilight when the Sun sets or rises.
+              </li>
+              <li>
+                <span className="font-semibold text-slate-100">3. Danjon Crescent Limit (&lt; 7°):</span> Closer than ~7° to the Sun, lunar mountains shadow the razor-thin limb (&lt; 0.5% lit), breaking any visible crescent arc.
+              </li>
+            </ul>
+          </section>
+
+          {/* Dedicated Scenery Preset Launch */}
+          <section className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-300">
+              Invisible Moon Scenario & Sky View
+            </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                onApplyPreset('newMoonWindow');
+                blurOnDone(e);
+              }}
+              className="w-full py-2 px-2.5 rounded-lg bg-amber-500/20 border border-amber-400/70 text-amber-100 font-semibold hover:bg-amber-500/30 cursor-pointer text-left"
+            >
+              <div>Open &quot;New Moon Invisible Window&quot; Preset</div>
+              <div className="text-[10px] font-normal text-amber-200/80 mt-0.5">
+                Mauna Kea sunset (−1.25d before New Moon, 1h/s running)
+              </div>
+            </button>
             <button
               type="button"
               disabled={snap.globeMode}
               onClick={(e) => {
-                onToggleEyeView();
+                onJumpLunarPhase(0, 0, true);
                 blurOnDone(e);
               }}
-              className={`py-1 rounded-md border font-medium whitespace-nowrap ${
+              className={`w-full py-1.5 px-2.5 rounded-lg border font-medium text-left ${
                 snap.globeMode
                   ? 'bg-slate-900/40 text-slate-600 border-slate-800 cursor-not-allowed'
-                  : snap.eyeView
-                    ? 'bg-emerald-600 text-white border-emerald-400 cursor-pointer'
-                    : 'bg-slate-800/70 text-slate-200 border-slate-600/40 hover:border-emerald-400/60 cursor-pointer'
+                  : 'bg-indigo-600/30 border-indigo-400/60 text-indigo-100 hover:bg-indigo-600/45 cursor-pointer'
               }`}
             >
-              {snap.eyeView ? 'Orbit' : 'Eye View'}
+              Look Up at New Moon From Lighthouse (Eye View)
             </button>
-          </div>
-        </section>
+          </section>
 
-        {/* Go To Cities by Continent + Peaks + Trenches */}
-        <section className="space-y-1.5">
-          <label
-            htmlFor="place-select"
-            className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300"
-          >
-            <MapPin className="w-3.5 h-3.5 text-amber-300" />
-            Go to City, Peak, or Trench
-          </label>
-          <select
-            id="place-select"
-            defaultValue=""
-            onChange={(e) => {
-              if (e.target.value) {
-                onSelectPlace(e.target.value);
-              }
-              e.currentTarget.blur();
-            }}
-            className="w-full bg-slate-900/95 text-slate-100 border border-slate-600/50 rounded-md px-2.5 py-1.5 text-xs focus:outline-none focus:border-amber-400 cursor-pointer"
-          >
-            <option value="" disabled>
-              Select city by continent, peak, or trench…
-            </option>
-            {(
-              Object.entries(CITIES_BY_CONTINENT) as Array<
-                [string, Array<[string, number, number]>]
-              >
-            ).map(([continent, cities]) => (
-              <optgroup key={continent} label={`${continent} Cities`}>
-                {cities.map(([name]) => (
-                  <option key={`${continent}-${name}`} value={`city:${continent}:${name}`}>
-                    ● {name}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-            <optgroup label="Mountain Peaks">
-              {PEAKS.map(([name, , , alt]) => (
-                <option key={name} value={`pk:${name}`}>
-                  ▲ {name} ({alt.toLocaleString('en-US')} m)
-                </option>
+          {/* Jump to Any Phase or Around New Moon Window */}
+          <section className="space-y-1.5 pt-1 border-t border-slate-400/15">
+            <div className="text-[11px] font-semibold text-slate-300">
+              Step Through the Invisible Window & Phases
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {[
+                { label: '−3d Last Crescent', elong: 0, off: -3.0, sub: 'Dawn eastern sky' },
+                { label: '−1.2d Vanishing', elong: 0, off: -1.2, sub: 'Entering solar glare' },
+                { label: 'New Moon (0%)', elong: 0, off: 0, sub: 'Dark face to Earth' },
+                { label: '+1.2d Hidden', elong: 0, off: 1.2, sub: '< 2% · glare limit' },
+                { label: '+2.5d Young Crescent', elong: 0, off: 2.5, sub: 'Dusk western sky' },
+                { label: 'First Quarter (50%)', elong: 90, off: 0, sub: '90° east of Sun' },
+                { label: 'Full Moon (100%)', elong: 180, off: 0, sub: 'Opposite the Sun' },
+                { label: 'Last Quarter (50%)', elong: 270, off: 0, sub: '90° west of Sun' },
+              ].map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={(e) => {
+                    onJumpLunarPhase(item.elong, item.off, false);
+                    blurOnDone(e);
+                  }}
+                  className="text-left px-2 py-1.5 rounded-md bg-slate-800/70 border border-slate-600/40 text-slate-200 hover:border-indigo-400/70 cursor-pointer"
+                >
+                  <div className="font-medium text-[11px] leading-tight truncate">{item.label}</div>
+                  <div className="text-[10px] text-slate-400 truncate mt-0.5">{item.sub}</div>
+                </button>
               ))}
-            </optgroup>
-            <optgroup label="Ocean Trenches (Auto-Flip)">
-              {TRENCHES.map(([name, , , alt]) => (
-                <option key={name} value={`tr:${name}`}>
-                  ▼ {name} ({alt.toLocaleString('en-US')} m)
-                </option>
-              ))}
-            </optgroup>
-          </select>
-        </section>
-
-        {/* Curated Scenic & Topographic Presets */}
-        <section className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-300">
-              Scenery & Topography Presets
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {scenicPresets.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                title={p.subtitle}
-                onClick={(e) => {
-                  onApplyPreset(p.id);
-                  blurOnDone(e);
-                }}
-                className={`text-left px-2 py-1.5 rounded-md border transition-colors cursor-pointer ${
-                  snap.activePresetLabel === p.label
-                    ? 'bg-amber-500/20 border-amber-400/70 text-amber-100'
-                    : 'bg-slate-800/65 border-slate-600/40 text-slate-200 hover:border-slate-400'
-                }`}
-              >
-                <div className="font-medium text-[11px] leading-tight truncate">{p.label}</div>
-                <div className="text-[10px] text-slate-400 truncate mt-0.5">{p.subtitle}</div>
-              </button>
-            ))}
+            </div>
+          </section>
+        </div>
+      ) : activeTab === 'eclipses' ? (
+        <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-3 text-xs">
+          {/* Live Angular Alignment Card */}
+          <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-600/40 space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-amber-300">
+              <span>Live Sun–Moon Alignment</span>
+              <span className="font-mono-tabular">
+                Sep {snap.sunMoonSepDeg.toFixed(2)}°
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-300 font-mono-tabular">
+              {snap.moonPhaseName} ({snap.moonIllumPct}%)
+            </div>
+            <div className="text-[10px] text-slate-400">
+              Solar totality near 0° separation · Lunar totality near 180°. Select any event below to jump to exact UTC peak totality.
+            </div>
           </div>
 
-          <div className="text-[11px] font-semibold text-slate-300 pt-1">
-            Optics, Solar & Magnetic Presets
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {phenomPresets.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                title={p.subtitle}
-                onClick={(e) => {
-                  onApplyPreset(p.id);
-                  blurOnDone(e);
-                }}
-                className={`text-left px-2 py-1.5 rounded-md border transition-colors cursor-pointer ${
-                  snap.activePresetLabel === p.label
-                    ? 'bg-sky-500/20 border-sky-400/70 text-sky-100'
-                    : 'bg-slate-800/65 border-slate-600/40 text-slate-200 hover:border-slate-400'
-                }`}
-              >
-                <div className="font-medium text-[11px] leading-tight truncate">{p.label}</div>
-                <div className="text-[10px] text-slate-400 truncate mt-0.5">{p.subtitle}</div>
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {/* Inspection & Filter Modes */}
-        <section className="space-y-2 pt-1 border-t border-slate-400/15">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
-            <Eye className="w-3.5 h-3.5 text-sky-300" />
-            Inspection Mode
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
+          {/* Kind Filter */}
+          <div className="grid grid-cols-3 gap-1">
             {(
               [
-                ['terrain', 'Terrain'],
-                ['infrared', 'Infrared Bands'],
-                ['sight', 'Eye of Sight'],
-                ['magneticOnly', 'Magnetic Only'],
+                ['all', 'All (100%)'],
+                ['solar', 'Solar Total'],
+                ['lunar', 'Lunar Total'],
               ] as const
-            ).map(([m, lbl]) => (
+            ).map(([k, lbl]) => (
               <button
-                key={m}
+                key={k}
                 type="button"
                 onClick={(e) => {
-                  onSetMode(m);
+                  setEclipseKindFilter(k);
                   blurOnDone(e);
                 }}
-                className={`py-1.5 px-2 rounded-md border font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                  snap.mode === m
-                    ? m === 'magneticOnly'
-                      ? 'bg-sky-600/85 text-white border-sky-400'
-                      : 'bg-emerald-600/85 text-white border-emerald-400'
-                    : 'bg-slate-800/70 text-slate-200 border-slate-600/40 hover:border-slate-400'
+                className={`py-1 px-2 rounded-md border text-[11px] font-medium cursor-pointer ${
+                  eclipseKindFilter === k
+                    ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                    : 'bg-slate-800/70 border-slate-600/40 text-slate-300 hover:border-slate-400'
                 }`}
               >
                 {lbl}
@@ -355,161 +407,676 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             ))}
           </div>
 
-          {/* Sliders */}
-          <div className="space-y-2 pt-1">
-            <div>
-              <div className="flex justify-between text-[11px] text-slate-300 mb-0.5">
-                <span>Vertical Exaggeration</span>
-                <span className="font-mono-tabular text-amber-300">{snap.exaggeration}×</span>
-              </div>
-              <input
-                type="range"
-                min={10}
-                max={500}
-                value={snap.exaggeration}
-                onChange={(e) => onSetExaggeration(Number(e.target.value))}
-                onPointerUp={blurOnDone}
-                className="w-full accent-amber-400 h-1.5 cursor-pointer"
-              />
+          {/* Future 100% Total Eclipses */}
+          <section className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-emerald-300 uppercase tracking-wider">
+              Future Total Eclipses ({futureEclipses.length})
+            </div>
+            <div className="space-y-1.5">
+              {futureEclipses.map((ec) => {
+                const active = snap.activeEclipseId === ec.id;
+                return (
+                  <button
+                    key={ec.id}
+                    type="button"
+                    onClick={(e) => {
+                      onSelectEclipse(ec);
+                      blurOnDone(e);
+                    }}
+                    className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-50'
+                        : 'bg-slate-800/70 border-slate-600/40 text-slate-200 hover:border-amber-400/60'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-semibold text-[11.5px] leading-snug inline-flex items-center gap-1.5">
+                        {ec.kind === 'solar' ? (
+                          <Sun className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        ) : (
+                          <Moon className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                        )}
+                        {ec.title}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[10.5px] font-mono-tabular text-sky-300">
+                      <span>{ec.dateLabel}</span>
+                      <span className="text-amber-300">{ec.duration}</span>
+                    </div>
+                    <div className="text-[10.5px] text-slate-300 mt-0.5">{ec.region}</div>
+                    <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">{ec.summary}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Historical 100% Total Eclipses */}
+          <section className="space-y-1.5 pt-2 border-t border-slate-400/15">
+            <div className="text-[11px] font-semibold text-sky-300 uppercase tracking-wider">
+              Historical Total Eclipses ({historicalEclipses.length})
+            </div>
+            <div className="space-y-1.5">
+              {historicalEclipses.map((ec) => {
+                const active = snap.activeEclipseId === ec.id;
+                return (
+                  <button
+                    key={ec.id}
+                    type="button"
+                    onClick={(e) => {
+                      onSelectEclipse(ec);
+                      blurOnDone(e);
+                    }}
+                    className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-50'
+                        : 'bg-slate-800/70 border-slate-600/40 text-slate-200 hover:border-sky-400/60'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-semibold text-[11.5px] leading-snug inline-flex items-center gap-1.5">
+                        {ec.kind === 'solar' ? (
+                          <Sun className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        ) : (
+                          <Moon className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                        )}
+                        {ec.title}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[10.5px] font-mono-tabular text-sky-300">
+                      <span>{ec.dateLabel}</span>
+                      <span className="text-amber-300">{ec.duration}</span>
+                    </div>
+                    <div className="text-[10.5px] text-slate-300 mt-0.5">{ec.region}</div>
+                    <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">{ec.summary}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      ) : (
+        <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-4 text-xs">
+          {/* Inspection & Filter Modes (Promoted to top of Control Menu) */}
+          <section className="space-y-2 pb-2 border-b border-slate-400/15">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+              <Eye className="w-3.5 h-3.5 text-sky-300" />
+              Inspection Mode
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  ['terrain', 'Terrain'],
+                  ['lidarXray', 'LiDAR X-Ray'],
+                  ['bathymetry', 'Sea Depths'],
+                  ['reliefSlope', 'Slope Relief'],
+                  ['infrared', 'Infrared Bands'],
+                  ['sight', 'Eye of Sight'],
+                  ['magneticOnly', 'Magnetic Only'],
+                ] as const
+              ).map(([m, lbl]) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={(e) => {
+                    onSetMode(m);
+                    blurOnDone(e);
+                  }}
+                  className={`py-1.5 px-2 rounded-md border font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    snap.mode === m
+                      ? m === 'magneticOnly'
+                        ? 'bg-sky-600/85 text-white border-sky-400'
+                        : m === 'lidarXray'
+                          ? 'bg-teal-600/90 text-white border-teal-400'
+                          : m === 'bathymetry'
+                            ? 'bg-indigo-600/90 text-white border-indigo-400'
+                            : 'bg-emerald-600/85 text-white border-emerald-400'
+                      : 'bg-slate-800/70 text-slate-200 border-slate-600/40 hover:border-slate-400'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
             </div>
 
-            <div>
-              <div className="flex justify-between text-[11px] text-slate-300 mb-0.5">
-                <span>Leuchtturm Eye Height</span>
-                <span className="font-mono-tabular text-amber-300">{snap.agl} m</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={9000}
-                step={100}
-                value={snap.agl}
-                onChange={(e) => onSetAgl(Number(e.target.value))}
-                onPointerUp={blurOnDone}
-                className="w-full accent-amber-400 h-1.5 cursor-pointer"
-              />
-            </div>
-
-            {snap.mode === 'infrared' && (
+            {/* Sliders */}
+            <div className="space-y-2 pt-1">
               <div>
                 <div className="flex justify-between text-[11px] text-slate-300 mb-0.5">
-                  <span>Infrared Color Step</span>
-                  <span className="font-mono-tabular text-amber-300">{snap.bandStep} m</span>
+                  <span>Vertical Exaggeration</span>
+                  <span className="font-mono-tabular text-amber-300">{snap.exaggeration}×</span>
                 </div>
                 <input
                   type="range"
-                  min={100}
-                  max={2000}
-                  step={100}
-                  value={snap.bandStep}
-                  onChange={(e) => onSetBandStep(Number(e.target.value))}
+                  min={10}
+                  max={500}
+                  value={snap.exaggeration}
+                  onChange={(e) => onSetExaggeration(Number(e.target.value))}
                   onPointerUp={blurOnDone}
                   className="w-full accent-amber-400 h-1.5 cursor-pointer"
                 />
               </div>
-            )}
 
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-slate-300 whitespace-nowrap">Mesh Detail</span>
-              <select
-                value={snap.meshDetail}
-                onChange={(e) => {
-                  onSetMeshDetail(Number(e.target.value));
-                  e.currentTarget.blur();
-                }}
-                className="bg-slate-900/95 text-slate-100 border border-slate-600/50 rounded px-2 py-1 text-[11px] cursor-pointer"
-              >
-                <option value={256}>Coarse (256²)</option>
-                <option value={512}>Low (512²)</option>
-                <option value={768}>Medium (768²)</option>
-                <option value={1024}>Standard (1024²)</option>
-                <option value={1536}>High (1536²)</option>
-              </select>
-            </div>
-          </div>
-        </section>
-
-        {/* Magnetism Controls */}
-        <section className="space-y-2 pt-2 border-t border-slate-400/15">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
-              <Magnet className="w-3.5 h-3.5 text-sky-400" />
-              Magnetic Field (N / S Polarity)
-            </span>
-            <span className="text-[10px] font-mono-tabular text-slate-400">
-              <span className="text-sky-400">N Blue</span> · <span className="text-rose-400">S Red</span>
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              onReversePolarity();
-              blurOnDone(e);
-            }}
-            className="w-full py-1.5 px-2.5 bg-slate-800/80 text-slate-100 border border-slate-600/50 rounded-md hover:border-sky-400/70 font-medium cursor-pointer"
-          >
-            Reverse Polarity ({snap.polarityDir > 0 ? 'N → S' : 'S → N'})
-          </button>
-        </section>
-
-        {/* Layer Toggles */}
-        <section className="space-y-1.5 pt-2 border-t border-slate-400/15">
-          <div className="text-[11px] font-semibold text-slate-300 mb-1">Layers & Labels</div>
-          <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[11px] text-slate-300">
-            {(
-              [
-                ['water', 'Water surface'],
-                ['graticule', 'Lat/lon grid'],
-                ['dayNight', 'Day / night'],
-                ['sunMoon', 'Sun & moon'],
-                ['seasonalSnow', 'Seasonal snow'],
-                ['sunTrack', 'Sun year track'],
-                ['magLines', 'Magnetic lines'],
-                ['magRings', 'Ring magnets'],
-                ['cityLabels', 'City labels'],
-                ['peakLabels', 'Peak labels'],
-                ['trenchLabels', 'Trench labels'],
-                ['geoLabels', 'Region names'],
-                ['altitudeSlice', 'Altitude plane'],
-                ['coffeeCup', 'Cup caustic'],
-                ['faceted', 'Faceted mesh'],
-                ['wireframe', 'Wireframe'],
-              ] as Array<[keyof LayerToggles, string]>
-            ).map(([key, label]) => (
-              <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <div>
+                <div className="flex justify-between text-[11px] text-slate-300 mb-0.5">
+                  <span>Lighthouse Eye Height</span>
+                  <span className="font-mono-tabular text-amber-300">{snap.agl} m</span>
+                </div>
                 <input
-                  type="checkbox"
-                  checked={snap.layers[key]}
+                  type="range"
+                  min={0}
+                  max={9000}
+                  step={100}
+                  value={snap.agl}
+                  onChange={(e) => onSetAgl(Number(e.target.value))}
+                  onPointerUp={blurOnDone}
+                  className="w-full accent-amber-400 h-1.5 cursor-pointer"
+                />
+              </div>
+
+              {snap.mode === 'infrared' && (
+                <div>
+                  <div className="flex justify-between text-[11px] text-slate-300 mb-0.5">
+                    <span>Infrared Color Step</span>
+                    <span className="font-mono-tabular text-amber-300">{snap.bandStep} m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={100}
+                    max={2000}
+                    step={100}
+                    value={snap.bandStep}
+                    onChange={(e) => onSetBandStep(Number(e.target.value))}
+                    onPointerUp={blurOnDone}
+                    className="w-full accent-amber-400 h-1.5 cursor-pointer"
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-300 whitespace-nowrap">Mesh Detail</span>
+                <select
+                  value={snap.meshDetail}
                   onChange={(e) => {
-                    onSetLayer(key, e.target.checked);
+                    onSetMeshDetail(Number(e.target.value));
                     e.currentTarget.blur();
                   }}
-                  className="accent-sky-400 rounded cursor-pointer"
-                />
-                <span className="truncate">{label}</span>
-              </label>
-            ))}
-          </div>
-        </section>
+                  className="bg-slate-900/95 text-slate-100 border border-slate-600/50 rounded px-2 py-1 text-[11px] cursor-pointer"
+                >
+                  <option value={256}>Coarse (256²)</option>
+                  <option value={512}>Low (512²)</option>
+                  <option value={768}>Medium (768²)</option>
+                  <option value={1024}>Standard (1024²)</option>
+                  <option value={1536}>High (1536²)</option>
+                </select>
+              </div>
+            </div>
 
-        {/* Observer & Astronomy Telemetry */}
-        <section className="pt-2 border-t border-slate-400/15 space-y-1 text-[11px] text-slate-300 font-mono-tabular">
-          <div className="flex items-center gap-1.5 text-amber-300 font-sans font-semibold">
-            <Compass className="w-3.5 h-3.5" />
-            Leuchtturm Observer
-          </div>
-          <div>
-            Pos: {snap.obsLat.toFixed(2)}°, {snap.obsLon.toFixed(2)}° · Alt{' '}
-            <span className="text-slate-100 font-semibold">{snap.obsAlt.toFixed(0)} m</span>
-          </div>
-          <div>
-            ☾ {snap.moonPhaseName} ({snap.moonIllumPct}%) · alt {snap.obsMoonAlt.toFixed(0)}°
-          </div>
-          <div className="text-slate-400 font-sans pt-1">
-            WASD / Arrows pan · Q/E rotate · R/F zoom · Shift fast · Right-click map for ruler & toggles
-          </div>
-        </section>
-      </div>
+            {snap.mode === 'lidarXray' && (
+              <NasaLidarScanCard
+                obsLat={snap.obsLat}
+                obsLon={snap.obsLon}
+                obsLocationLabel={snap.obsLocationLabel}
+                onSelectSite={onSelectPlace}
+              />
+            )}
+          </section>
+
+          {/* Projection & Camera */}
+          <section className="space-y-2">
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleGlobe();
+                  blurOnDone(e);
+                }}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  snap.globeMode
+                    ? 'bg-sky-600/90 text-white border-sky-400'
+                    : 'bg-slate-800/80 text-slate-100 border-slate-600/50 hover:border-sky-400/60'
+                }`}
+              >
+                <Globe2 className="w-3.5 h-3.5" />
+                {snap.globeMode ? 'Back to Flat Disk' : 'Globe Projection'}
+              </button>
+              <button
+                type="button"
+                disabled={snap.globeMode}
+                onClick={(e) => {
+                  onToggleFlip();
+                  blurOnDone(e);
+                }}
+                className={`px-2.5 py-1.5 rounded-md border font-medium whitespace-nowrap transition-colors ${
+                  snap.globeMode
+                    ? 'bg-slate-900/40 text-slate-600 border-slate-800 cursor-not-allowed'
+                    : snap.flipped
+                      ? 'bg-purple-700/80 text-white border-purple-400 cursor-pointer'
+                      : 'bg-slate-800/80 text-slate-200 border-slate-600/50 hover:border-purple-400/60 cursor-pointer'
+                }`}
+              >
+                <RefreshCw className="w-3.5 h-3.5 inline mr-1" />
+                Flip
+              </button>
+            </div>
+
+            {snap.globeMode && (
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    onGlobeBodyView('moon');
+                    blurOnDone(e);
+                  }}
+                  className="flex-1 py-1 bg-slate-800/80 text-slate-200 border border-slate-600/50 rounded-md hover:border-sky-400/60 cursor-pointer whitespace-nowrap"
+                >
+                  Earth–Moon View
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    onGlobeBodyView('sun');
+                    blurOnDone(e);
+                  }}
+                  className="flex-1 py-1 bg-slate-800/80 text-slate-200 border border-slate-600/50 rounded-md hover:border-amber-400/60 cursor-pointer whitespace-nowrap"
+                >
+                  Sun View
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-4 gap-1.5">
+              {(['top', 'tilt', 'edge'] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={(e) => {
+                    onCameraPresetView(v);
+                    blurOnDone(e);
+                  }}
+                  className="py-1 bg-slate-800/70 text-slate-200 border border-slate-600/40 rounded-md hover:border-slate-400 capitalize cursor-pointer whitespace-nowrap"
+                >
+                  {v}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={snap.globeMode}
+                onClick={(e) => {
+                  onToggleEyeView();
+                  blurOnDone(e);
+                }}
+                className={`py-1 rounded-md border font-medium whitespace-nowrap ${
+                  snap.globeMode
+                    ? 'bg-slate-900/40 text-slate-600 border-slate-800 cursor-not-allowed'
+                    : snap.eyeView
+                      ? 'bg-emerald-600 text-white border-emerald-400 cursor-pointer'
+                      : 'bg-slate-800/70 text-slate-200 border-slate-600/40 hover:border-emerald-400/60 cursor-pointer'
+                }`}
+              >
+                {snap.eyeView ? 'Orbit' : 'Eye View'}
+              </button>
+            </div>
+          </section>
+
+          {/* Go To Cities, Archaeological Sites, Peaks & Trenches */}
+          <section className="space-y-1.5">
+            <label
+              htmlFor="place-select"
+              className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300"
+            >
+              <MapPin className="w-3.5 h-3.5 text-amber-300" />
+              Go to City, LiDAR Site, Peak, or Trench
+            </label>
+            <select
+              id="place-select"
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) {
+                  onSelectPlace(e.target.value);
+                }
+                e.currentTarget.blur();
+              }}
+              className="w-full bg-slate-900/95 text-slate-100 border border-slate-600/50 rounded-md px-2.5 py-1.5 text-xs focus:outline-none focus:border-amber-400 cursor-pointer"
+            >
+              <option value="" disabled>
+                Select city, LiDAR site, peak, or trench…
+              </option>
+              <optgroup label="Archaeological Sites (LiDAR)">
+                {LIDAR_ARCHAEOLOGY_SITES.map((site) => (
+                  <option key={site.id} value={site.id}>
+                    ❖ {site.name} ({site.surveyYear})
+                  </option>
+                ))}
+              </optgroup>
+              {(
+                Object.entries(CITIES_BY_CONTINENT) as Array<
+                  [string, Array<[string, number, number]>]
+                >
+              ).map(([continent, cities]) => (
+                <optgroup
+                  key={continent}
+                  label={
+                    continent === 'Antarctica'
+                      ? 'Antarctica Stations & Domes'
+                      : `${continent} Cities`
+                  }
+                >
+                  {cities.map(([name]) => (
+                    <option key={`${continent}-${name}`} value={`city:${continent}:${name}`}>
+                      ● {name}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+              <optgroup label="Mountain Peaks">
+                {PEAKS.map(([name, , , alt]) => (
+                  <option key={name} value={`pk:${name}`}>
+                    ▲ {name} ({alt.toLocaleString('en-US')} m)
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Ocean Trenches (Auto-Flip)">
+                {TRENCHES.map(([name, , , alt]) => (
+                  <option key={name} value={`tr:${name}`}>
+                    ▼ {name} ({alt.toLocaleString('en-US')} m)
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          </section>
+
+          {/* Presets with Dedicated Antarctica Tab */}
+          <section className="space-y-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                setPresetsOpen((v) => !v);
+                blurOnDone(e);
+              }}
+              className="w-full flex items-center justify-between py-1 text-[11px] font-semibold text-slate-300 hover:text-slate-100 cursor-pointer"
+            >
+              <span>Presets &amp; Views</span>
+              {presetsOpen ? (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+              )}
+            </button>
+
+            {presetsOpen && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-4 gap-1 bg-slate-900/80 p-1 rounded-lg border border-slate-700/60">
+                  {(
+                    [
+                      ['scenic', 'Scenery'],
+                      ['antarctica', 'Antarctica'],
+                      ['phenomena', 'Optics/Mag'],
+                      ['eclipse', 'Eclipses'],
+                    ] as const
+                  ).map(([id, lbl]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={(e) => {
+                        setPresetTab(id);
+                        blurOnDone(e);
+                      }}
+                      className={`py-1 px-1 rounded text-[10.5px] font-semibold transition-colors cursor-pointer truncate ${
+                        presetTab === id
+                          ? id === 'antarctica'
+                            ? 'bg-pink-500/85 text-white border border-pink-300/70'
+                            : id === 'eclipse'
+                              ? 'bg-amber-500/85 text-slate-950 border border-amber-300/70'
+                              : id === 'phenomena'
+                                ? 'bg-sky-600/90 text-white border border-sky-400/70'
+                                : 'bg-emerald-600/85 text-white border border-emerald-400/70'
+                          : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/70'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                {presetTab === 'antarctica' && (
+                  <div className="px-2 py-1 rounded bg-pink-950/35 border border-pink-400/30 text-[10.5px] text-pink-100/90 leading-snug">
+                    White-to-pink topographic relief showing Antarctic domes, ridges &amp; shelves as seen on the globe.
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {activePresetList.map((p) => {
+                    const isSelected =
+                      snap.activePresetLabel === p.label ||
+                      (p.group === 'eclipse' && snap.activePresetLabel.includes(p.label.slice(0, 12)));
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        title={p.subtitle}
+                        onClick={(e) => {
+                          onApplyPreset(p.id);
+                          blurOnDone(e);
+                        }}
+                        className={`text-left px-2 py-1.5 rounded-md border transition-colors cursor-pointer ${
+                          isSelected
+                            ? p.group === 'antarctica'
+                              ? 'bg-pink-500/20 border-pink-400/80 text-pink-100'
+                              : p.group === 'phenomena'
+                                ? 'bg-sky-500/20 border-sky-400/70 text-sky-100'
+                                : 'bg-amber-500/20 border-amber-400/70 text-amber-100'
+                            : 'bg-slate-800/65 border-slate-600/40 text-slate-200 hover:border-slate-400'
+                        }`}
+                      >
+                        <div className="font-medium text-[11px] leading-tight truncate">{p.label}</div>
+                        <div className="text-[10px] text-slate-400 truncate mt-0.5">{p.subtitle}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Presets end */}
+
+          {/* Magnetism Controls */}
+          <section className="space-y-2 pt-2 border-t border-slate-400/15">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+                <Magnet className="w-3.5 h-3.5 text-sky-400" />
+                Magnetic Field
+              </span>
+              <span className="text-[10px] font-mono-tabular text-slate-400">
+                <span className="text-sky-400">N Blue</span> · <span className="text-rose-400">S Red</span>
+              </span>
+            </div>
+
+            {/* Magnetism On/Off + Reverse Polarity */}
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  onSetMagnetismEnabled(true);
+                  blurOnDone(e);
+                }}
+                className={`py-1.5 px-2 rounded-md border font-semibold cursor-pointer ${
+                  snap.magnetismEnabled
+                    ? 'bg-sky-600/85 text-white border-sky-400'
+                    : 'bg-slate-800/75 text-slate-300 border-slate-600/40 hover:border-slate-400'
+                }`}
+              >
+                Mag On
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onSetMagnetismEnabled(false);
+                  blurOnDone(e);
+                }}
+                className={`py-1.5 px-2 rounded-md border font-semibold cursor-pointer ${
+                  !snap.magnetismEnabled
+                    ? 'bg-rose-600/80 text-white border-rose-400'
+                    : 'bg-slate-800/75 text-slate-300 border-slate-600/40 hover:border-slate-400'
+                }`}
+              >
+                Mag Off
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onReversePolarity();
+                  blurOnDone(e);
+                }}
+                className="py-1.5 px-2 bg-slate-800/80 text-slate-100 border border-slate-600/50 rounded-md hover:border-sky-400/70 font-medium cursor-pointer whitespace-nowrap"
+              >
+                {snap.polarityDir > 0 ? 'N → S' : 'S → N'}
+              </button>
+            </div>
+
+            {/* Magnetic Field Presets */}
+            <div className="space-y-1">
+              <div className="text-[10.5px] text-slate-400">Field Geometry Configuration</div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    ['twoRing', '2 Rings'],
+                    ['equatorRing', '1 Equator'],
+                    ['fourPoleDielectric', '4×90° Funnel'],
+                  ] as const
+                ).map(([id, lbl]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={(e) => {
+                      onSetMagneticPreset(id);
+                      blurOnDone(e);
+                    }}
+                    className={`py-1 px-1.5 rounded border text-[10.5px] font-medium cursor-pointer truncate ${
+                      snap.magneticPreset === id
+                        ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+                        : 'bg-slate-800/70 border-slate-600/40 text-slate-300 hover:border-slate-400'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {/* CERN LHC Localized Magnetic Engine */}
+            <div className="space-y-1.5 pt-1.5 border-t border-slate-700/40">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[10.5px] font-medium text-sky-200">
+                  CERN LHC Ring (Middle N-Pole)
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    if (snap.cernActive) onSetCernActive(false);
+                    else onApplyPreset('cernLhc');
+                    blurOnDone(e);
+                  }}
+                  className={`px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${
+                    snap.cernActive
+                      ? 'bg-sky-600/85 border-sky-400 text-white'
+                      : 'bg-slate-800/75 border-slate-600/50 text-slate-300 hover:border-sky-400/70'
+                  }`}
+                >
+                  {snap.cernActive ? 'Active (Geneva)' : 'Focus CERN'}
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    ['oneRing', '1 Ring'],
+                    ['twoNested', '2 Nested'],
+                    ['fourPole', '4×90° N-Pole'],
+                  ] as const
+                ).map(([id, lbl]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={(e) => {
+                      onSetCernMode(id);
+                      blurOnDone(e);
+                    }}
+                    className={`py-1 px-1 rounded border text-[10px] font-medium cursor-pointer truncate ${
+                      snap.cernActive && snap.cernMode === id
+                        ? 'bg-sky-500/30 border-sky-400 text-sky-100'
+                        : 'bg-slate-800/70 border-slate-600/40 text-slate-300 hover:border-slate-400'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          {/* Layer Toggles */}
+          <section className="space-y-1.5 pt-2 border-t border-slate-400/15">
+            <div className="text-[11px] font-semibold text-slate-300 mb-1">Layers & Labels</div>
+            <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[11px] text-slate-300">
+              {(
+                [
+                  ['water', 'Water surface'],
+                  ['flatOceans', 'Flat oceans'],
+                  ['graticule', 'Lat/lon grid'],
+                  ['dayNight', 'Day / night'],
+                  ['sunMoon', 'Sun & moon'],
+                  ['seasonalSnow', 'Seasonal snow'],
+                  ['sunTrack', 'Sun year track'],
+                  ['magLines', 'Magnetic lines'],
+                  ['magRings', 'Ring magnets'],
+                  ['cityLabels', 'City labels'],
+                  ['lidarLabels', 'LiDAR sites'],
+                  ['peakLabels', 'Peak labels'],
+                  ['trenchLabels', 'Trench labels'],
+                  ['geoLabels', 'Region names'],
+                  ['altitudeSlice', 'Altitude plane'],
+                  ['navRig', 'Compass nav rig'],
+                  ['coffeeCup', 'Cup caustic'],
+                  ['secondSunCusp', '2nd Sun cusp'],
+                  ['faceted', 'Faceted mesh'],
+                  ['wireframe', 'Wireframe'],
+                ] as Array<[keyof LayerToggles, string]>
+              ).map(([key, label]) => (
+                <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={snap.layers[key]}
+                    onChange={(e) => {
+                      onSetLayer(key, e.target.checked);
+                      e.currentTarget.blur();
+                    }}
+                    className="accent-sky-400 rounded cursor-pointer"
+                  />
+                  <span className="truncate">{label}</span>
+                </label>
+              ))}
+            </div>
+          </section>
+
+          {/* Observer & Astronomy Telemetry */}
+          <section className="pt-2 border-t border-slate-400/15 space-y-1 text-[11px] text-slate-300 font-mono-tabular">
+            <div className="flex items-center gap-1.5 text-amber-300 font-sans font-semibold">
+              <Compass className="w-3.5 h-3.5" />
+              Lighthouse Observer
+            </div>
+            <div>
+              Pos: {snap.obsLat.toFixed(2)}°, {snap.obsLon.toFixed(2)}° · Alt{' '}
+              <span className="text-slate-100 font-semibold">{snap.obsAlt.toFixed(0)} m</span>
+            </div>
+            <div>
+              ☾ {snap.moonPhaseName} ({snap.moonIllumPct}%) · alt {snap.obsMoonAlt.toFixed(0)}°
+            </div>
+            <div className="text-slate-400 font-sans pt-1">
+              WASD / Arrows pan · Q/E rotate · R/F zoom · Shift fast · Right-click map for ruler & toggles
+            </div>
+          </section>
+        </div>
+      )}
     </aside>
   );
 };

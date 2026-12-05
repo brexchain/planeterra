@@ -1,7 +1,8 @@
 import { PlaceCategory, PlaceEntry, PresetDefinition } from '../types/earth';
+import { LIDAR_ARCHAEOLOGY_SITES } from './lidarSites';
 
 export const CITIES_BY_CONTINENT: Record<
-  Exclude<PlaceCategory, 'Peaks' | 'Trenches'>,
+  Exclude<PlaceCategory, 'Peaks' | 'Trenches' | 'Archaeological (LiDAR)'>,
   Array<[string, number, number]>
 > = {
   Europe: [
@@ -10,6 +11,7 @@ export const CITIES_BY_CONTINENT: Record<
     ['Berlin', 13.4, 52.52],
     ['Vienna', 16.37, 48.21],
     ['Zurich', 8.54, 47.37],
+    ['CERN LHC (Geneva)', 6.0557, 46.233],
     ['Rome', 12.5, 41.9],
     ['Madrid', -3.7, 40.42],
     ['Athens', 23.73, 37.98],
@@ -72,6 +74,17 @@ export const CITIES_BY_CONTINENT: Record<
     ['Auckland', 174.76, -36.85],
     ['Wellington', 174.78, -41.29],
     ['Suva', 178.44, -18.14],
+  ],
+  Antarctica: [
+    ['Dome Argus (Dome A)', 77.37, -80.37],
+    ['Concordia (Dome C)', 123.35, -75.1],
+    ['Dome Fuji Station', 39.7, -77.32],
+    ['Vostok Station', 106.84, -78.46],
+    ['Amundsen–Scott South Pole', 0.0, -89.8],
+    ['McMurdo Station', 166.67, -77.85],
+    ['Troll Station (Queen Maud)', 2.53, -72.01],
+    ['Union Glacier Camp', -83.27, -79.77],
+    ['Rothera Research Station', -68.13, -67.57],
   ],
 };
 
@@ -144,7 +157,7 @@ export function buildAllPlaces(): PlaceEntry[] {
   const list: PlaceEntry[] = [];
 
   for (const [continent, cities] of Object.entries(CITIES_BY_CONTINENT) as Array<
-    [Exclude<PlaceCategory, 'Peaks' | 'Trenches'>, Array<[string, number, number]>]
+    [Exclude<PlaceCategory, 'Peaks' | 'Trenches' | 'Archaeological (LiDAR)'>, Array<[string, number, number]>]
   >) {
     for (const [name, lon, lat] of cities) {
       list.push({
@@ -158,6 +171,19 @@ export function buildAllPlaces(): PlaceEntry[] {
         labelText: `● ${name}`,
       });
     }
+  }
+
+  for (const site of LIDAR_ARCHAEOLOGY_SITES) {
+    list.push({
+      id: site.id,
+      type: 'lidar',
+      category: 'Archaeological (LiDAR)',
+      name: site.name,
+      lon: site.lon,
+      lat: site.lat,
+      realAlt: site.alt,
+      labelText: `❖ ${site.name}`,
+    });
   }
 
   for (const [name, lon, lat, realAlt] of PEAKS) {
@@ -254,9 +280,27 @@ export const PRESETS: PresetDefinition[] = [
     group: 'scenic',
   },
   {
+    id: 'abyssOverview',
+    label: 'Sea Depths Topographic View',
+    subtitle: 'Color-graded seafloor trenches (unoccluded)',
+    group: 'scenic',
+  },
+  {
     id: 'mariana',
     label: 'Mariana Abyss (Underside)',
-    subtitle: 'Flipped disk · Challenger Deep',
+    subtitle: 'Flipped sea depths · Challenger Deep',
+    group: 'scenic',
+  },
+  {
+    id: 'tongaKermadec',
+    label: 'Tonga & Kermadec Trenches',
+    subtitle: 'South Pacific −10.8 km hadal gradient',
+    group: 'scenic',
+  },
+  {
+    id: 'puertoRico',
+    label: 'Puerto Rico & Atlantic Abyss',
+    subtitle: 'Milwaukee Deep −8.4 km relief',
     group: 'scenic',
   },
   {
@@ -265,7 +309,13 @@ export const PRESETS: PresetDefinition[] = [
     subtitle: 'Flipped oceanic rift spine',
     group: 'scenic',
   },
-  // Exploration & Physics Views
+  {
+    id: 'slopeTectonic',
+    label: 'Tectonic Scarps & Slope Relief',
+    subtitle: 'Gradient steepness · fault lines',
+    group: 'scenic',
+  },
+  // Optics, Solar & Magnetic Presets
   {
     id: 'disk',
     label: 'Flat Disk 45° Overview',
@@ -282,6 +332,30 @@ export const PRESETS: PresetDefinition[] = [
     id: 'magonly',
     label: 'Magnetic Field Only',
     subtitle: 'Dimmed Earth · N/S polarity loops',
+    group: 'phenomena',
+  },
+  {
+    id: 'magFourPole',
+    label: '4-Magnet 90° Dielectric Funnel',
+    subtitle: 'Antarctic funnels · Equator null · Pole torus axis',
+    group: 'phenomena',
+  },
+  {
+    id: 'cernLhc',
+    label: 'CERN Large Hadron Collider',
+    subtitle: 'Geneva · 1 ring, 2 nested & 4×90° N-pole center',
+    group: 'phenomena',
+  },
+  {
+    id: 'lidarXrayMaya',
+    label: 'NASA LiDAR X-Ray · Petén/Caracol',
+    subtitle: 'Canopy-stripped Maya pyramids & causeways',
+    group: 'phenomena',
+  },
+  {
+    id: 'lidarXrayAmazon',
+    label: 'NASA LiDAR X-Ray · Upano Amazon',
+    subtitle: 'Bare-earth scan of 2,500-yr garden cities',
     group: 'phenomena',
   },
   {
@@ -310,8 +384,76 @@ export const PRESETS: PresetDefinition[] = [
   },
   {
     id: 'cupp',
-    label: 'Coffee-Cup Caustic',
-    subtitle: 'Solar reflection nephroid',
+    label: 'Coffee-Cup & 2nd Sun Cusp',
+    subtitle: 'Corner caustic + 3D 2nd sun cusp',
     group: 'phenomena',
+  },
+  {
+    id: 'newMoonWindow',
+    label: 'New Moon Invisible Window',
+    subtitle: 'Why Moon vanishes ~3d near Sun glare',
+    group: 'phenomena',
+  },
+  // Featured 100% Eclipse Presets
+  {
+    id: 'eclipse-2024',
+    label: '2024 Total Solar Eclipse',
+    subtitle: 'Apr 8 2024 · 100% totality Durango',
+    group: 'eclipse',
+  },
+  {
+    id: 'eclipse-2026-solar',
+    label: '2026 Europe/Iceland Solar Eclipse',
+    subtitle: 'Aug 12 2026 · 100% totality path',
+    group: 'eclipse',
+  },
+  {
+    id: 'eclipse-2027-luxor',
+    label: '2027 Luxor Great Solar Eclipse',
+    subtitle: 'Aug 2 2027 · 6m23s totality Egypt',
+    group: 'eclipse',
+  },
+  {
+    id: 'eclipse-2026-lunar',
+    label: '2026 Total Lunar Eclipse',
+    subtitle: 'Mar 3 2026 · 100% Blood Moon Pacific',
+    group: 'eclipse',
+  },
+  // Antarctica Topography & Globe Views
+  {
+    id: 'antarcticaGlobe',
+    label: 'Antarctica on the Globe',
+    subtitle: 'South Pole & white–pink relief from space',
+    group: 'antarctica',
+  },
+  {
+    id: 'transantarcticGlobe',
+    label: 'Transantarctic Ridge (Globe)',
+    subtitle: 'Vinson Massif & Union Glacier spine',
+    group: 'antarctica',
+  },
+  {
+    id: 'domePlateauGlobe',
+    label: 'Ice Domes A, C & Vostok (Globe)',
+    subtitle: 'East Antarctic Plateau stations on globe',
+    group: 'antarctica',
+  },
+  {
+    id: 'rossMcMurdoGlobe',
+    label: 'Ross Ice Shelf & Erebus (Globe)',
+    subtitle: 'McMurdo Sound & Ross Sea basin on globe',
+    group: 'antarctica',
+  },
+  {
+    id: 'queenMaudGlobe',
+    label: 'Queen Maud & Troll (Globe)',
+    subtitle: 'Dome Fuji & coastal ice escarpments',
+    group: 'antarctica',
+  },
+  {
+    id: 'antarcticaFunnels',
+    label: '4×90° Antarctic Station Funnels',
+    subtitle: '4 Domes -> Equator null -> Pole torus depths',
+    group: 'antarctica',
   },
 ];

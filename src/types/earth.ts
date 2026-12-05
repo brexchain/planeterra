@@ -5,10 +5,12 @@ export type PlaceCategory =
   | 'South America'
   | 'Africa'
   | 'Oceania'
+  | 'Antarctica'
+  | 'Archaeological (LiDAR)'
   | 'Peaks'
   | 'Trenches';
 
-export type LabelType = 'pk' | 'tr' | 'city' | 'geo' | 'mag';
+export type LabelType = 'pk' | 'tr' | 'city' | 'geo' | 'mag' | 'lidar';
 
 export interface PlaceEntry {
   id: string;
@@ -21,7 +23,18 @@ export interface PlaceEntry {
   labelText: string;
 }
 
-export type TerrainMode = 'terrain' | 'infrared' | 'sight' | 'magneticOnly';
+export type TerrainMode =
+  | 'terrain'
+  | 'lidarXray'
+  | 'bathymetry'
+  | 'reliefSlope'
+  | 'infrared'
+  | 'sight'
+  | 'magneticOnly';
+
+export type MagneticPresetId = 'twoRing' | 'equatorRing' | 'fourPoleDielectric';
+
+export type CernMagneticMode = 'oneRing' | 'twoNested' | 'fourPole';
 
 export type RideSpeedMode = 'real' | 'day' | 'ana' | null;
 
@@ -29,7 +42,21 @@ export interface PresetDefinition {
   id: string;
   label: string;
   subtitle: string;
-  group: 'scenic' | 'phenomena';
+  group: 'scenic' | 'antarctica' | 'phenomena' | 'eclipse';
+}
+
+export interface EclipseEntry {
+  id: string;
+  kind: 'solar' | 'lunar';
+  era: 'historical' | 'future';
+  title: string;
+  dateLabel: string;
+  utcIso: string;
+  lat: number;
+  lon: number;
+  region: string;
+  duration: string;
+  summary: string;
 }
 
 export interface RulerPoint {
@@ -60,21 +87,25 @@ export interface ContextMenuState {
 
 export interface LayerToggles {
   water: boolean;
+  flatOceans: boolean;
   graticule: boolean;
   dayNight: boolean;
   sunMoon: boolean;
   peakLabels: boolean;
   cityLabels: boolean;
   trenchLabels: boolean;
+  lidarLabels: boolean;
   geoLabels: boolean;
   magLines: boolean;
   magRings: boolean;
   seasonalSnow: boolean;
   sunTrack: boolean;
   coffeeCup: boolean;
+  secondSunCusp: boolean;
   altitudeSlice: boolean;
   faceted: boolean;
   wireframe: boolean;
+  navRig: boolean;
 }
 
 export interface EngineSnapshot {
@@ -82,6 +113,12 @@ export interface EngineSnapshot {
   loadingText: string;
   errorText: string | null;
   mode: TerrainMode;
+  magneticPreset: MagneticPresetId;
+  magnetismEnabled: boolean;
+  cernActive: boolean;
+  cernMode: CernMagneticMode;
+  cernVortexTwist: boolean;
+  cernNullKm: number;
   globeMode: boolean;
   flipped: boolean;
   eyeView: boolean;
@@ -100,9 +137,14 @@ export interface EngineSnapshot {
   moonLon: number;
   moonPhaseName: string;
   moonIllumPct: number;
+  lunarAgeDays: number;
+  lunarElongDeg: number;
+  sunMoonSepDeg: number;
   obsLat: number;
   obsLon: number;
+  obsGroundAlt: number;
   obsAlt: number;
+  obsLocationLabel: string;
   obsSunAlt: number;
   obsSunAz: number;
   obsSunDayMin: number;
@@ -115,7 +157,10 @@ export interface EngineSnapshot {
   compassHeading: string;
   compassEastLabel: string;
   compassWestLabel: string;
+  camDist: number;
+  camRotDeg: number;
   activePresetLabel: string;
+  activeEclipseId: string | null;
   layers: LayerToggles;
   ruler: RulerState;
 }

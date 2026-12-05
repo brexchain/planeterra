@@ -17,6 +17,8 @@ export const SUN_RADIUS = 34759;
 export const MOON_DIST = 19205;
 export const MOON_RADIUS = 86.8;
 
+export const SYNODIC_MONTH_DAYS = 29.530588853;
+
 export interface AstroSnapshot {
   sLat: number;
   sLon: number;
@@ -25,6 +27,8 @@ export interface AstroSnapshot {
   e: number;
   waxing: boolean;
   k: number;
+  elongDeg: number;
+  lunarAgeDays: number;
 }
 
 export function normLon(a: number): number {
@@ -49,10 +53,21 @@ export function astro(tMs: number): AstroSnapshot {
 
   const M = (134.963 + 13.064993 * d) * RAD_DEG;
   const F = (93.272 + 13.22935 * d) * RAD_DEG;
-  const ml = (218.316 + 13.176396 * d + 6.289 * Math.sin(M)) * RAD_DEG;
-  const mb = 5.128 * Math.sin(F) * RAD_DEG;
+  const D = (297.850192 + 12.190749 * d) * RAD_DEG;
+  const ml =
+    (218.316 +
+      13.176396 * d +
+      6.289 * Math.sin(M) +
+      1.274 * Math.sin(2 * D - M) +
+      0.658 * Math.sin(2 * D) +
+      0.214 * Math.sin(2 * M) -
+      0.186 * Math.sin(g) -
+      0.059 * Math.sin(2 * D - 2 * M)) *
+    RAD_DEG;
+  const mb = (5.128 * Math.sin(F) - 0.173 * Math.sin(F - 2 * D)) * RAD_DEG;
   const Mo = eq(ml, mb);
   const e = Math.acos(Math.max(-1, Math.min(1, Math.cos(mb) * Math.cos(ml - lam))));
+  const elongDeg = ((((ml - lam) / RAD_DEG) % 360) + 360) % 360;
 
   return {
     sLat: S.dec,
@@ -62,7 +77,19 @@ export function astro(tMs: number): AstroSnapshot {
     e,
     waxing: Math.sin(ml - lam) > 0,
     k: (1 - Math.cos(e)) / 2,
+    elongDeg,
+    lunarAgeDays: (elongDeg / 360) * SYNODIC_MONTH_DAYS,
   };
+}
+
+export function findLunarPhaseTime(refMs: number, targetElongDeg: number): number {
+  let t = refMs;
+  for (let i = 0; i < 8; i++) {
+    const cur = astro(t).elongDeg;
+    const diff = (((targetElongDeg - cur) % 360) + 540) % 360 - 180;
+    t += (diff / 12.190749) * 864e5;
+  }
+  return t;
 }
 
 export function azAlt(

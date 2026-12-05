@@ -23,7 +23,7 @@ export const RulerHud: React.FC<RulerHudProps> = ({
 
   return (
     <div
-      className="fixed top-3 left-1/2 -translate-x-1/2 z-20 max-w-[min(640px,calc(100vw-240px))] bg-[#0a1120]/94 border border-teal-400/35 rounded-xl px-4 py-2 shadow-xl pointer-events-auto"
+      className="w-fit max-w-full bg-[#0a1120]/72 border border-teal-400/35 rounded-xl px-4 py-2 shadow-xl pointer-events-auto"
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
