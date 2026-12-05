@@ -1,0 +1,2212 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { buildAllPlaces } from '../data/places';
+import {
+  ContextMenuState,
+  EngineSnapshot,
+  LayerToggles,
+  PlaceEntry,
+  RideSpeedMode,
+  RulerPoint,
+  TerrainMode,
+} from '../types/earth';
+import {
+  astro,
+  azAlt,
+  DISK_RAD,
+  gpos,
+  haversineKm,
+  HMOON,
+  HSUN,
+  lonLatToPlaneXY,
+  M_PER_UNIT,
+  MERC_W,
+  MOON_DIST,
+  MOON_RADIUS,
+  morphNormal,
+  morphPos,
+  phaseName,
+  PLANE_W,
+  RAD_DEG,
+  sphDir,
+  SUN_DIST,
+  SUN_RADIUS,
+  TILE_Z,
+} from './astronomy';
+import { createLeuchtturm, LeuchtturmHandle } from './lighthouse';
+import { createMagneticSystem, MagneticSystem } from './magnetism';
+
+interface LabelItem {
+  entry: PlaceEntry;
+  el: HTMLDivElement;
+  p: THREE.Vector3;
+}
+
+interface CameraGoal {
+  pos: THREE.Vector3;
+  tgt: THREE.Vector3;
+  n: number;
+}
+
+const MORPH_GLSL = `
+vec3 morphP(vec2 q, float hh) {
+  float s = min(length(q), 1000.0);
+  vec2 hd = s > 1e-3 ? vec2(q.x, -q.y) / s : vec2(0.0);
+  float th = uK * s;
+  float horiz = uK < 1e-5 ? s : sin(th) / uK;
+  float vert = uK < 1e-5 ? 0.0 : (cos(th) - 1.0) / uK;
+  vec3 G = vec3(
+    horiz * hd.x + sin(th) * hd.x * hh,
+    vert + uYoff + cos(th) * hh,
+    horiz * hd.y + sin(th) * hd.y * hh
+  );
+  return vec3(G.x, -G.z, G.y);
+}`;
+
+const TERRAIN_VERT = `
+precision highp float;
+uniform sampler2D uTex;
+uniform float uN, uHS, uK, uYoff;
+varying vec2 vUv;
+varying float vH;
+varying vec3 vP;
+${MORPH_GLSL}
+vec2 tuv(vec2 uv) { return (uv * (uN - 1.0) + 0.5) / uN; }
+void main() {
+  vUv = uv;
+  float h = texture2D(uTex, tuv(uv)).r;
+  vH = h;
+  vec3 p = position;
+  p.z = h * uHS;
+  vP = p;
+  p = morphP(position.xy, h * uHS);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+}`;
+
+const TERRAIN_FRAG = `
+precision highp float;
+uniform sampler2D uTex;
+uniform float uN, uHS, uCell, uMoonK, uGrat, uDN, uMode, uLOS, uObsAlt, uBand, uFacet, uSnow, uDecLag;
+uniform vec2 uSun, uMoon, uObsUv;
+varying vec2 vUv;
+varying float vH;
+varying vec3 vP;
+
+vec2 tuv(vec2 uv) { return (uv * (uN - 1.0) + 0.5) / uN; }
+float H(vec2 uv) { return texture2D(uTex, tuv(uv)).r; }
+
+vec3 landCol(float h) {
+  vec3 c = vec3(0.08, 0.50, 0.18);
+  c = mix(c, vec3(0.55, 0.80, 0.25), smoothstep(0.0, 500.0, h));
+  c = mix(c, vec3(0.98, 0.88, 0.25), smoothstep(500.0, 1500.0, h));
+  c = mix(c, vec3(1.00, 0.50, 0.12), smoothstep(1500.0, 2800.0, h));
+  c = mix(c, vec3(0.96, 0.15, 0.30), smoothstep(2800.0, 4200.0, h));
+  c = mix(c, vec3(1.00, 0.08, 0.78), smoothstep(4200.0, 5600.0, h));
+  return mix(c, vec3(1.00, 0.45, 1.00), smoothstep(5600.0, 7500.0, h));
+}
+
+vec3 seaCol(float h) {
+  float d = -h;
+  vec3 c = vec3(0.35, 0.80, 0.97);
+  c = mix(c, vec3(0.15, 0.55, 0.90), smoothstep(0.0, 300.0, d));
+  c = mix(c, vec3(0.07, 0.32, 0.75), smoothstep(300.0, 2500.0, d));
+  c = mix(c, vec3(0.04, 0.14, 0.45), smoothstep(2500.0, 5500.0, d));
+  c = mix(c, vec3(0.12, 0.02, 0.30), smoothstep(5500.0, 8500.0, d));
+  return mix(c, vec3(0.45, 0.00, 0.55), smoothstep(8500.0, 11000.0, d));
+}
+
+vec3 irPal(float i) {
+  if (i < 0.5) return vec3(1.00, 0.88, 0.15);
+  if (i < 1.5) return vec3(1.00, 0.55, 0.08);
+  if (i < 2.5) return vec3(0.95, 0.15, 0.15);
+  if (i < 3.5) return vec3(0.85, 0.10, 0.60);
+  if (i < 4.5) return vec3(0.50, 0.20, 0.90);
+  return vec3(0.92, 0.96, 1.00);
+}
+
+float visible(float h) {
+  if (uLOS < 0.5) return 1.0;
+  for (int i = 1; i < 400; i++) {
+    float t = float(i) / 400.0;
+    if (H(mix(uObsUv, vUv, t)) > mix(uObsAlt, h, t) + 2.0) return 0.0;
+  }
+  return 1.0;
+}
+
+float tempC(float lat, float h) {
+  float la = radians(lat);
+  float dc = uDecLag;
+  float c = max(cos(la), 1e-4);
+  float Hh = acos(clamp(-(sin(la) / c) * tan(dc), -1.0, 1.0));
+  float Qn = max(Hh * sin(la) * sin(dc) + cos(la) * cos(dc) * sin(Hh), 0.0);
+  return -40.0 + 72.0 * pow(Qn, 0.6) - 6.5 * max(h, 0.0) / 1000.0;
+}
+
+float gln(float g) { return 1.0 - smoothstep(0.0, 1.3 * fwidth(g), abs(fract(g - 0.5) - 0.5)); }
+float ln(float v, float w) { return 1.0 - smoothstep(0.0, w * fwidth(v), abs(v)); }
+
+void main() {
+  vec2 p = (vUv - 0.5) * 2.0;
+  float r = length(p);
+  if (r > 1.0) discard;
+
+  float h = vH;
+  float lat = 90.0 - 180.0 * r;
+  float lonD = degrees(atan(p.x, -p.y));
+  vec2 px = 1.0 / vec2(uN);
+  float dx = (H(vUv + vec2(px.x, 0.0)) - H(vUv - vec2(px.x, 0.0))) * uHS;
+  float dy = (H(vUv + vec2(0.0, px.y)) - H(vUv - vec2(0.0, px.y))) * uHS;
+  vec3 n = normalize(vec3(-dx, -dy, 2.0 * uCell));
+  if (uFacet > 0.5) {
+    n = normalize(cross(dFdx(vP), dFdy(vP)));
+    if (n.z < 0.0) n = -n;
+  }
+  if (!gl_FrontFacing) n = -n;
+
+  float relief = clamp(0.62 + 0.6 * dot(n, normalize(vec3(-0.4, -0.5, 0.75))), 0.25, 1.4);
+
+  // Mode 3: Dimmed terrain silhouette for Magnetic Field Only inspection
+  if (uMode > 2.5) {
+    vec3 sil = h <= 0.0 ? vec3(0.045, 0.065, 0.105) : vec3(0.115, 0.145, 0.205);
+    float coast = ln(h, 1.35);
+    sil = mix(sil, vec3(0.26, 0.34, 0.48), coast * 0.55);
+    sil *= relief * 0.9;
+    if (uGrat > 0.5) {
+      float g = max(gln(lat / 30.0), gln(lonD / 30.0)) * 0.16;
+      sil = mix(sil, vec3(0.32, 0.44, 0.62), g);
+      sil = mix(sil, vec3(0.55, 0.62, 0.75), ln(lat, 1.2) * 0.42);
+    }
+    gl_FragColor = vec4(sil, 1.0);
+    return;
+  }
+
+  vec3 col = h <= 0.0 ? seaCol(h) : landCol(h);
+
+  if (uMode > 0.5) {
+    if (uMode < 1.5) {
+      col = h >= uObsAlt ? irPal(floor((h - uObsAlt) / uBand)) : col * vec3(0.42, 0.50, 0.70);
+    } else {
+      float vis = visible(h);
+      float dist = length(p - (uObsUv - 0.5) * 2.0) * 1000.0;
+      vec3 sn;
+      if (h <= 0.0) {
+        sn = vec3(0.35, 0.78, 0.97);
+      } else {
+        sn = mix(vec3(0.72, 0.84, 0.30), vec3(1.00, 0.80, 0.25), smoothstep(0.0, 800.0, h));
+        sn = mix(sn, vec3(1.00, 0.55, 0.20), smoothstep(800.0, 2200.0, h));
+        sn = mix(sn, vec3(1.00, 0.94, 0.84), smoothstep(2200.0, 3800.0, h));
+        sn *= vec3(1.10, 1.05, 0.90);
+      }
+      sn = mix(sn, vec3(1.00, 0.83, 0.62), 0.4 * (1.0 - exp(-dist / 700.0)));
+      col = vis > 0.5 ? sn : col * vec3(0.30, 0.36, 0.55);
+    }
+  }
+
+  col = mix(col, col * 0.6, gln(h / (h <= 0.0 ? 1000.0 : 500.0)) * 0.3);
+
+  if (uSnow > 0.5 && uMode < 0.5) {
+    float T = tempC(lat, h);
+    float nz = fract(sin(dot(floor(vUv * uN * 0.5), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    if (h > 1.0) {
+      float perm = (lat < -62.0 || (lat > 58.0 && h > 1200.0) || h > 4600.0) ? 1.0 : 0.0;
+      float snw = max(perm, 1.0 - smoothstep(-5.0, 2.0, T + nz * 6.0));
+      col = mix(col, vec3(0.93, 0.96, 1.00), snw * 0.92);
+    } else {
+      float ice = 1.0 - smoothstep(-16.0, -6.0, T + nz * 5.0);
+      col = mix(col, vec3(0.78, 0.90, 1.00), ice * 0.85);
+    }
+  }
+
+  float la = radians(lat);
+  float lo = radians(lonD);
+  float sa = sin(la) * sin(uSun.x) + cos(la) * cos(uSun.x) * cos(lo - uSun.y);
+  float ma = sin(la) * sin(uMoon.x) + cos(la) * cos(uMoon.x) * cos(lo - uMoon.y);
+  vec3 tint = vec3(1.0);
+  if (uDN > 0.5) {
+    float day = smoothstep(-0.12, 0.10, sa);
+    float night = 0.2 + 0.22 * uMoonK * smoothstep(0.0, 0.5, ma);
+    tint = mix(vec3(0.50, 0.62, 1.00) * night * 1.3, vec3(1.00, 0.97, 0.90), day);
+    col += vec3(0.22, 0.08, 0.00) * smoothstep(-0.02, 0.10, sa) * (1.0 - smoothstep(0.10, 0.30, sa));
+  }
+  col *= relief * tint;
+
+  if (uGrat > 0.5) {
+    float g = max(gln(lat / 15.0), gln(lonD / 15.0)) * 0.3;
+    col = mix(col, vec3(0.75, 0.92, 1.00), g);
+    col = mix(col, vec3(1.00, 0.70, 0.20), ln(lat, 1.5) * 0.8);
+    col = mix(col, vec3(1.00, 0.90, 0.30), max(ln(lat - 23.44, 1.3), ln(lat + 23.44, 1.3)) * 0.7);
+  }
+
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+function createGlowTexture(rgbaStr: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  const r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  r.addColorStop(0, rgbaStr);
+  r.addColorStop(0.25, rgbaStr.replace('1)', '0.35)'));
+  r.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = r;
+  g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function detectSoftwareGl(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
+export interface EngineCallbacks {
+  onSnapshot: (snap: EngineSnapshot) => void;
+  onContextMenu: (menu: ContextMenuState) => void;
+  onToggleMenuShortcut: () => void;
+  onCupCanvasUpdate?: (sunAz: number, sunAlt: number) => void;
+}
+
+export class EarthEngine {
+  private container: HTMLElement;
+  private labelLayer: HTMLElement;
+  private callbacks: EngineCallbacks;
+
+  private isSoftwareGl: boolean;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private disk: THREE.Group;
+
+  private farScene: THREE.Scene;
+  private farCam: THREE.PerspectiveCamera;
+  private farG: THREE.Group;
+  private sunFar: THREE.Mesh;
+  private sunFarGlow: THREE.Sprite;
+  private stars: THREE.Points;
+
+  private merc: Float32Array | null = null;
+  private avN = 0;
+  private avS = 0;
+  private N = 1024;
+  private H: Float32Array = new Float32Array(4);
+  private stats = { min: 0, max: 0 };
+
+  private uniforms: {
+    uK: { value: number };
+    uYoff: { value: number };
+    uTex: { value: THREE.DataTexture | null };
+    uN: { value: number };
+    uHS: { value: number };
+    uCell: { value: number };
+    uSun: { value: THREE.Vector2 };
+    uMoon: { value: THREE.Vector2 };
+    uMoonK: { value: number };
+    uGrat: { value: number };
+    uDN: { value: number };
+    uMode: { value: number };
+    uLOS: { value: number };
+    uObsAlt: { value: number };
+    uObsUv: { value: THREE.Vector2 };
+    uBand: { value: number };
+    uFacet: { value: number };
+    uSnow: { value: number };
+    uDecLag: { value: number };
+  };
+
+  private terrainMat: THREE.ShaderMaterial;
+  private wireMat: THREE.ShaderMaterial;
+  private mesh: THREE.Mesh | null = null;
+  private wire: THREE.Mesh | null = null;
+  private heightTex: THREE.DataTexture | null = null;
+
+  private rim: THREE.Mesh;
+  private water: THREE.Mesh;
+  private slice: THREE.Mesh;
+
+  private sun: THREE.Mesh;
+  private sunGlow: THREE.Sprite;
+  private moon: THREE.Mesh;
+  private moonGlow: THREE.Sprite;
+  private sunRing: THREE.Line;
+  private moonRing: THREE.Line;
+  private sunPin: THREE.Line;
+  private moonPin: THREE.Line;
+  private smGroup: THREE.Object3D[];
+
+  private trackG: THREE.Group;
+  private anaL: THREE.Line;
+  private anaG: THREE.Line;
+
+  private magSystem: MagneticSystem;
+  private leuchtturm: LeuchtturmHandle;
+
+  // Distance ruler 3D objects
+  private rulerGroup: THREE.Group;
+  private rulerLine: THREE.Line | null = null;
+  private rulerPins: THREE.Mesh[] = [];
+  private rulerPoints: RulerPoint[] = [];
+  private rulerActive = false;
+
+  // Labels
+  private places: PlaceEntry[] = [];
+  private labelItems: LabelItem[] = [];
+
+  // State
+  private loaded = false;
+  private loadingText = 'Loading global elevation + bathymetry tiles…';
+  private errorText: string | null = null;
+  private mode: TerrainMode = 'terrain';
+  private flip = 0;
+  private flipTo = 0;
+  private gTarget = 0;
+  private gp = 0;
+  private gm = 0;
+  private gK = 0;
+  private gY = 0;
+  private gDirty = true;
+  private exDisk = 500;
+  private exGlobe = 60;
+  private eyeView = false;
+  private yaw = 0;
+  private pitch = 0;
+  private goal: CameraGoal | null = null;
+  private ride: RideSpeedMode = null;
+  private simT = Date.now();
+  private speed = 1;
+  private speedValue = '1';
+  private anaMode = false;
+  private anaAcc = 0;
+  private activePresetLabel = 'European Alps · Mont Blanc';
+
+  private obs = { u: 0.5, v: 0.5, ground: 0, agl: 0, bonus: 0, alt: 0 };
+  private layers: LayerToggles = {
+    water: true,
+    graticule: true,
+    dayNight: true,
+    sunMoon: true,
+    peakLabels: true,
+    cityLabels: true,
+    trenchLabels: true,
+    geoLabels: true,
+    magLines: true,
+    magRings: true,
+    seasonalSnow: true,
+    sunTrack: true,
+    coffeeCup: false,
+    altitudeSlice: true,
+    faceted: false,
+    wireframe: false,
+  };
+
+  private keys: Record<string, boolean> = {};
+  private pointerDownPos: [number, number] | null = null;
+  private raycaster = new THREE.Raycaster();
+  private ndc = new THREE.Vector2();
+  private invMatrix = new THREE.Matrix4();
+
+  private frameId = 0;
+  private disposed = false;
+  private lastTime = performance.now();
+  private hudTimer = 0;
+
+  // Reusable math temporaries
+  private _v3 = new THREE.Vector3();
+  private _v3b = new THREE.Vector3();
+  private _v3c = new THREE.Vector3();
+  private _sph = new THREE.Spherical();
+  private _up = new THREE.Vector3(0, 1, 0);
+  private _sunPos = new THREE.Vector3();
+  private _moonPos = new THREE.Vector3();
+  private _ds = new THREE.Vector3();
+  private _dm = new THREE.Vector3();
+
+  private cleanupFns: Array<() => void> = [];
+
+  constructor(container: HTMLElement, labelLayer: HTMLElement, callbacks: EngineCallbacks) {
+    this.container = container;
+    this.labelLayer = labelLayer;
+    this.callbacks = callbacks;
+
+    this.isSoftwareGl = detectSoftwareGl();
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setClearColor(0x03050a, 1);
+    this.renderer.autoClear = false;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = null;
+
+    // Studio environment + balanced warm/cool lighting for the 3D warm-stone Leuchtturm
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x33281e, 1.3);
+    const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.2);
+    keyLight.position.set(600, 1100, 750);
+    this.scene.add(hemiLight, keyLight);
+
+    this.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.4, 100000);
+    this.camera.position.set(0, 1250, 1450);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.maxPolarAngle = Math.PI / 2.02;
+    this.controls.minDistance = 8;
+    this.controls.maxDistance = 90000;
+    this.controls.zoomSpeed = 1.25;
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.08;
+    this.controls.update();
+
+    this.disk = new THREE.Group();
+    this.scene.add(this.disk);
+
+    this.uniforms = {
+      uK: { value: 0 },
+      uYoff: { value: 0 },
+      uTex: { value: null },
+      uN: { value: 2 },
+      uHS: { value: 500 / M_PER_UNIT },
+      uCell: { value: 1 },
+      uSun: { value: new THREE.Vector2() },
+      uMoon: { value: new THREE.Vector2() },
+      uMoonK: { value: 0.5 },
+      uGrat: { value: 1 },
+      uDN: { value: 1 },
+      uMode: { value: 0 },
+      uLOS: { value: 0 },
+      uObsAlt: { value: 0 },
+      uObsUv: { value: new THREE.Vector2(0.5, 0.5) },
+      uBand: { value: 500 },
+      uFacet: { value: 0 },
+      uSnow: { value: 1 },
+      uDecLag: { value: 0 },
+    };
+
+    this.terrainMat = new THREE.ShaderMaterial({
+      uniforms: this.uniforms,
+      vertexShader: TERRAIN_VERT,
+      fragmentShader: TERRAIN_FRAG,
+      side: THREE.DoubleSide,
+    });
+    this.wireMat = new THREE.ShaderMaterial({
+      uniforms: this.uniforms,
+      vertexShader: TERRAIN_VERT,
+      fragmentShader: 'void main(){ gl_FragColor = vec4(1.0, 1.0, 1.0, 0.2); }',
+      wireframe: true,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    this.rim = new THREE.Mesh(
+      new THREE.CylinderGeometry(DISK_RAD + 3, DISK_RAD + 3, 16, 160, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x94b8e6, side: THREE.DoubleSide })
+    );
+    this.disk.add(this.rim);
+
+    this.water = new THREE.Mesh(
+      new THREE.PlaneGeometry(PLANE_W, PLANE_W, 192, 192),
+      new THREE.ShaderMaterial({
+        uniforms: { uK: this.uniforms.uK, uYoff: this.uniforms.uYoff },
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        vertexShader: `uniform float uK, uYoff; varying vec2 vUv; ${MORPH_GLSL} void main() { vUv = uv; vec3 p = morphP(position.xy, 0.0); gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }`,
+        fragmentShader:
+          'varying vec2 vUv; void main() { if (length((vUv - 0.5) * 2.0) > 1.0) discard; gl_FragColor = vec4(0.10, 0.44, 0.88, 0.22); }',
+      })
+    );
+    this.water.rotation.x = -Math.PI / 2;
+    this.water.renderOrder = 2;
+    this.disk.add(this.water);
+
+    this.slice = new THREE.Mesh(
+      new THREE.CircleGeometry(DISK_RAD, 128),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.1,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    this.slice.rotation.x = -Math.PI / 2;
+    this.slice.visible = false;
+    this.disk.add(this.slice);
+
+    // Sun & Moon
+    this.sun = new THREE.Mesh(
+      new THREE.SphereGeometry(16, 24, 16),
+      new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true })
+    );
+    this.sunGlow = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: createGlowTexture('rgba(255,210,80,1)'),
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.sunGlow.scale.set(190, 190, 1);
+    this.sun.add(this.sunGlow);
+
+    this.moon = new THREE.Mesh(
+      new THREE.SphereGeometry(11, 24, 16),
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uS: { value: 1 },
+          uE: { value: 3 },
+          uG: { value: 0 },
+          uL: { value: new THREE.Vector3(0, 0, 1) },
+        },
+        vertexShader:
+          'varying vec3 vN, vW; void main() { vN = normalize(normalMatrix * normal); vW = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader:
+          'uniform float uS, uE, uG; uniform vec3 uL; varying vec3 vN, vW; void main() { vec3 L = vec3(uS * sin(uE), 0.0, -cos(uE)); float d = uG > 0.5 ? max(dot(normalize(vW), normalize(uL)), 0.0) : max(dot(normalize(vN), normalize(L)), 0.0); gl_FragColor = vec4(mix(vec3(0.07, 0.08, 0.13), vec3(0.95, 0.95, 0.88), smoothstep(0.0, 0.25, d)), 1.0); }',
+      })
+    );
+    this.moonGlow = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: createGlowTexture('rgba(200,220,255,1)'),
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        opacity: 0.5,
+      })
+    );
+    this.moonGlow.scale.set(80, 80, 1);
+    this.moon.add(this.moonGlow);
+
+    const mkLine = (n: number, c: number) => {
+      const l = new THREE.Line(
+        new THREE.BufferGeometry().setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute(new Float32Array(n * 3), 3)
+        ),
+        new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.5 })
+      );
+      l.frustumCulled = false;
+      return l;
+    };
+
+    this.sunRing = mkLine(129, 0xffcc55);
+    this.moonRing = mkLine(129, 0x99aacc);
+    this.sunPin = mkLine(2, 0xffcc55);
+    this.moonPin = mkLine(2, 0x99aacc);
+    this.smGroup = [this.sun, this.moon, this.sunRing, this.moonRing, this.sunPin, this.moonPin];
+    this.smGroup.forEach((o) => this.disk.add(o));
+
+    // Sun yearly track (tropics + analemma)
+    this.trackG = new THREE.Group();
+    this.disk.add(this.trackG);
+    for (const [lat, col] of [
+      [23.44, 0xffa040],
+      [0, 0xffffff],
+      [-23.44, 0x60a0ff],
+    ] as Array<[number, number]>) {
+      const l = mkLine(129, col);
+      this.setRing(l, ((90 - lat) / 180) * DISK_RAD, HSUN);
+      (l.material as THREE.LineBasicMaterial).opacity = 0.35;
+      this.trackG.add(l);
+    }
+    this.anaL = mkLine(366, 0xffee88);
+    this.anaG = mkLine(366, 0xffee88);
+    (this.anaG.material as THREE.LineBasicMaterial).depthTest = false;
+    (this.anaL.material as THREE.LineBasicMaterial).opacity = 0.85;
+    (this.anaG.material as THREE.LineBasicMaterial).opacity = 0.65;
+    this.trackG.add(this.anaL, this.anaG);
+
+    // Far space scene for Globe mode
+    this.farScene = new THREE.Scene();
+    this.farCam = new THREE.PerspectiveCamera(50, 1, 1e4, 3e7);
+    this.farG = new THREE.Group();
+    this.farG.visible = false;
+    this.farScene.add(this.farG);
+
+    this.sunFar = new THREE.Mesh(
+      new THREE.SphereGeometry(SUN_RADIUS, 32, 16),
+      new THREE.MeshBasicMaterial({ color: 0xfff2b0, transparent: true })
+    );
+    this.sunFarGlow = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: createGlowTexture('rgba(255,215,100,1)'),
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        transparent: true,
+      })
+    );
+    this.sunFarGlow.scale.set(600000, 600000, 1);
+    this.sunFar.add(this.sunFarGlow);
+
+    const stp = new Float32Array(3000 * 3);
+    for (let i = 0; i < 3000; i++) {
+      const u = Math.random() * 2 - 1;
+      const t = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(1 - u * u);
+      stp.set([1.5e7 * r * Math.cos(t), 1.5e7 * u, 1.5e7 * r * Math.sin(t)], i * 3);
+    }
+    const stGeo = new THREE.BufferGeometry();
+    stGeo.setAttribute('position', new THREE.BufferAttribute(stp, 3));
+    this.stars = new THREE.Points(
+      stGeo,
+      new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, transparent: true })
+    );
+    this.farG.add(this.stars, this.sunFar);
+
+    // Magnetic system (thinner red/blue polarity lines + rings)
+    this.magSystem = createMagneticSystem();
+    this.disk.add(this.magSystem.ringGroup, this.magSystem.fieldLines);
+
+    // Warm stone Leuchtturm (lighthouse) NPC
+    this.leuchtturm = createLeuchtturm();
+    this.disk.add(this.leuchtturm.group);
+
+    // Multi-point Distance Ruler group
+    this.rulerGroup = new THREE.Group();
+    this.disk.add(this.rulerGroup);
+
+    // Build DOM map labels
+    this.places = buildAllPlaces();
+    this.initLabels();
+
+    // Bind events
+    this.bindEvents();
+
+    // Start loading elevation tiles
+    void this.bootstrap();
+  }
+
+  private initLabels() {
+    for (const entry of this.places) {
+      const el = document.createElement('div');
+      el.className = `map-label ${entry.type}`;
+      el.textContent = entry.labelText;
+      el.style.display = 'none';
+      const item: LabelItem = { entry, el, p: new THREE.Vector3() };
+      if (entry.type !== 'geo' && entry.type !== 'mag') {
+        el.onclick = () => this.goToPlace(entry.id);
+      }
+      this.labelLayer.appendChild(el);
+      this.labelItems.push(item);
+    }
+  }
+
+  public getPlaces(): PlaceEntry[] {
+    return this.places;
+  }
+
+  private setRing(l: THREE.Line, r: number, h: number) {
+    const a = l.geometry.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i <= 128; i++) {
+      const t = (i / 128) * Math.PI * 2;
+      a.setXYZ(i, r * Math.cos(t), h, r * Math.sin(t));
+    }
+    a.needsUpdate = true;
+  }
+
+  private setPin(l: THREE.Line, p: THREE.Vector3) {
+    const a = l.geometry.attributes.position as THREE.BufferAttribute;
+    a.setXYZ(0, p.x, p.y, p.z);
+    a.setXYZ(1, p.x, 0, p.z);
+    a.needsUpdate = true;
+  }
+
+  private bindEvents() {
+    const dom = this.renderer.domElement;
+
+    const onControlStart = () => {
+      this.goal = null;
+      if (this.ride) this.stopRide();
+    };
+    this.controls.addEventListener('start', onControlStart);
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button === 0) {
+        this.pointerDownPos = [e.clientX, e.clientY];
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.button !== 0 || this.eyeView || !this.pointerDownPos) return;
+      const dist = Math.hypot(e.clientX - this.pointerDownPos[0], e.clientY - this.pointerDownPos[1]);
+      this.pointerDownPos = null;
+      if (dist > 4) return;
+
+      const hit = this.raycastTerrain(e.clientX, e.clientY);
+      if (!hit) return;
+
+      if (this.rulerActive) {
+        this.addRulerWaypoint(hit.lat, hit.lon, hit.alt);
+      } else {
+        this.obs.u = hit.u;
+        this.obs.v = hit.v;
+        this.obs.bonus = 0;
+        this.applyObserver();
+        this.emitSnapshot();
+      }
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      if (this.eyeView) return;
+      const hit = this.raycastTerrain(e.clientX, e.clientY);
+      this.callbacks.onContextMenu({
+        open: true,
+        x: e.clientX,
+        y: e.clientY,
+        hitValid: Boolean(hit),
+        lat: hit?.lat ?? 0,
+        lon: hit?.lon ?? 0,
+        alt: hit?.alt ?? 0,
+        u: hit?.u ?? this.obs.u,
+        v: hit?.v ?? this.obs.v,
+      });
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (this.eyeView && (e.buttons & 1)) {
+        this.yaw -= e.movementX * 0.003;
+        this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * 0.003, -1.5, 1.5);
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (this.eyeView) {
+        this.camera.fov = THREE.MathUtils.clamp(this.camera.fov + e.deltaY * 0.03, 18, 110);
+        this.camera.updateProjectionMatrix();
+      }
+    };
+
+    const isTextTyping = () => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA') return true;
+      if (tag === 'INPUT') {
+        const type = (el as HTMLInputElement).type;
+        return type === 'text' || type === 'search' || type === 'number';
+      }
+      return false;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTextTyping()) return;
+      if (e.code === 'Escape') {
+        if (this.ride) this.stopRide();
+        if (this.rulerActive) {
+          this.rulerActive = false;
+          this.emitSnapshot();
+        }
+        return;
+      }
+      if (e.code === 'KeyH' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        this.callbacks.onToggleMenuShortcut();
+        return;
+      }
+      this.keys[e.code] = true;
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      this.keys[e.code] = false;
+    };
+
+    const onBlur = () => {
+      for (const k in this.keys) this.keys[k] = false;
+    };
+
+    const onResize = () => {
+      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+    };
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      this.errorText = 'WebGL graphics context was interrupted. Attempting recovery…';
+      this.emitSnapshot();
+    };
+    const onContextRestored = () => {
+      this.errorText = null;
+      this.emitSnapshot();
+    };
+
+    dom.addEventListener('pointerdown', onPointerDown);
+    dom.addEventListener('pointerup', onPointerUp);
+    dom.addEventListener('contextmenu', onContextMenu);
+    dom.addEventListener('pointermove', onPointerMove);
+    dom.addEventListener('wheel', onWheel, { passive: true });
+    dom.addEventListener('webglcontextlost', onContextLost);
+    dom.addEventListener('webglcontextrestored', onContextRestored);
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('resize', onResize);
+
+    this.cleanupFns.push(() => {
+      this.controls.removeEventListener('start', onControlStart);
+      dom.removeEventListener('pointerdown', onPointerDown);
+      dom.removeEventListener('pointerup', onPointerUp);
+      dom.removeEventListener('contextmenu', onContextMenu);
+      dom.removeEventListener('pointermove', onPointerMove);
+      dom.removeEventListener('wheel', onWheel);
+      dom.removeEventListener('webglcontextlost', onContextLost);
+      dom.removeEventListener('webglcontextrestored', onContextRestored);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('resize', onResize);
+    });
+  }
+
+  private async bootstrap() {
+    try {
+      await this.fetchMerc();
+      this.buildTerrain(1024);
+      this.loaded = true;
+      this.setMode('terrain');
+      this.setObserver(6.865, 45.833, 4808);
+      this.setExaggeration(500);
+      if (!this.isSoftwareGl) {
+        this.renderer.compile(this.scene, this.camera);
+      }
+      this.emitSnapshot();
+      this.startLoop();
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : 'Could not load global elevation tiles.';
+      this.emitSnapshot();
+    }
+  }
+
+  private async fetchMerc() {
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = MERC_W;
+    const cx = cv.getContext('2d', { willReadFrequently: true })!;
+    const hosts = [
+      'https://s3.amazonaws.com/elevation-tiles-prod',
+      'https://elevation-tiles-prod.s3.amazonaws.com',
+    ];
+    const q: Array<[number, number]> = [];
+    let done = 0;
+    const n = 2 ** TILE_Z;
+    for (let x = 0; x < n; x++) {
+      for (let y = 0; y < n; y++) q.push([x, y]);
+    }
+
+    const fetchTile = async (x: number, y: number) => {
+      let lastErr: unknown;
+      for (let a = 0; a < 4; a++) {
+        try {
+          const r = await fetch(`${hosts[a % 2]}/terrarium/${TILE_Z}/${x}/${y}.png`, {
+            mode: 'cors',
+          });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const bmp = await createImageBitmap(await r.blob(), {
+            colorSpaceConversion: 'none',
+            premultiplyAlpha: 'none',
+          });
+          cx.drawImage(bmp, x * 256, y * 256);
+          bmp.close();
+          done++;
+          this.loadingText = `Loading global elevation + bathymetry tiles… ${done}/${n * n}`;
+          this.emitSnapshot();
+          return;
+        } catch (e) {
+          lastErr = e;
+          await new Promise((res) => setTimeout(res, 300 * (a + 1)));
+        }
+      }
+      throw new Error(`Tile ${TILE_Z}/${x}/${y} failed: ${String(lastErr)}`);
+    };
+
+    await Promise.all(
+      Array.from({ length: 8 }, async () => {
+        let t: [number, number] | undefined;
+        while ((t = q.pop())) {
+          await fetchTile(t[0], t[1]);
+        }
+      })
+    );
+
+    const px = cx.getImageData(0, 0, MERC_W, MERC_W).data;
+    const out = new Float32Array(MERC_W * MERC_W);
+    for (let i = 0; i < out.length; i++) {
+      out[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
+    }
+    this.merc = out;
+
+    const polarAvg = (lat: number) => {
+      let s = 0;
+      for (let i = 0; i < 256; i++) s += this.mSample((i / 256) * 360 - 180, lat);
+      return s / 256;
+    };
+    this.avN = polarAvg(83);
+    this.avS = polarAvg(-83);
+  }
+
+  private mSample(lon: number, lat: number): number {
+    if (!this.merc) return 0;
+    const s = Math.sin(lat * RAD_DEG);
+    const fx = ((lon + 180) / 360) * MERC_W - 0.5;
+    const fy = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * MERC_W - 0.5;
+    const x0 = Math.floor(fx);
+    const y0 = Math.max(0, Math.min(MERC_W - 2, Math.floor(fy)));
+    const tx = fx - x0;
+    const ty = Math.max(0, Math.min(1, fy - y0));
+    const xa = ((x0 % MERC_W) + MERC_W) % MERC_W;
+    const xb = (xa + 1) % MERC_W;
+    const g = (x: number, y: number) => this.merc![y * MERC_W + x];
+    return (
+      (g(xa, y0) * (1 - tx) + g(xb, y0) * tx) * (1 - ty) +
+      (g(xa, y0 + 1) * (1 - tx) + g(xb, y0 + 1) * tx) * ty
+    );
+  }
+
+  private buildHeights(n: number) {
+    this.N = n;
+    this.H = new Float32Array(n * n);
+    let mn = 1e9;
+    let mx = -1e9;
+    const o = (0.25 * 2) / (n - 1);
+
+    const sampleOne = (x: number, y: number) => {
+      const r = Math.hypot(x, y);
+      if (r > 1) return 0;
+      const lat = 90 - 180 * r;
+      const lon = Math.atan2(x, -y) / RAD_DEG;
+      const c = Math.max(-83, Math.min(83, lat));
+      let v = this.mSample(lon, c);
+      if (Math.abs(lat) > 83) {
+        const w = (Math.abs(lat) - 83) / 7;
+        const a = lat > 0 ? this.avN : this.avS;
+        v = v * (1 - w) + a * w;
+      }
+      return v;
+    };
+
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        const x = (i / (n - 1)) * 2 - 1;
+        const y = (j / (n - 1)) * 2 - 1;
+        const v =
+          (sampleOne(x - o, y - o) +
+            sampleOne(x + o, y - o) +
+            sampleOne(x - o, y + o) +
+            sampleOne(x + o, y + o)) /
+          4;
+        this.H[j * n + i] = v;
+        if (Math.hypot(x, y) <= 1) {
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+        }
+      }
+    }
+    this.stats = { min: mn, max: mx };
+  }
+
+  private hAt(lon: number, lat: number): number {
+    const [x, y] = lonLatToPlaneXY(lon, lat);
+    const col = Math.round(((x / DISK_RAD + 1) / 2) * (this.N - 1));
+    const row = Math.round(((y / DISK_RAD + 1) / 2) * (this.N - 1));
+    const c = THREE.MathUtils.clamp(col, 0, this.N - 1);
+    const r = THREE.MathUtils.clamp(row, 0, this.N - 1);
+    return this.H[r * this.N + c];
+  }
+
+  private hUV(u: number, v: number): number {
+    const c = Math.round(THREE.MathUtils.clamp(u, 0, 1) * (this.N - 1));
+    const r = Math.round(THREE.MathUtils.clamp(v, 0, 1) * (this.N - 1));
+    return this.H[r * this.N + c];
+  }
+
+  private inDisc(u: number, v: number): boolean {
+    return Math.hypot((u - 0.5) * 2, (v - 0.5) * 2) <= 1;
+  }
+
+  private obsGeo(): { lat: number; lon: number } {
+    const x = (this.obs.u - 0.5) * PLANE_W;
+    const y = (this.obs.v - 0.5) * PLANE_W;
+    const r = Math.min(1, Math.hypot(x, y) / DISK_RAD);
+    return { lat: 90 - 180 * r, lon: Math.atan2(x, -y) / RAD_DEG };
+  }
+
+  public buildTerrain(detail: number) {
+    this.buildHeights(detail);
+    if (this.mesh && this.wire) {
+      this.disk.remove(this.mesh, this.wire);
+      this.mesh.geometry.dispose();
+      this.heightTex?.dispose();
+    }
+    this.heightTex = new THREE.DataTexture(this.H, this.N, this.N, THREE.RedFormat, THREE.FloatType);
+    this.heightTex.minFilter = this.heightTex.magFilter = THREE.NearestFilter;
+    this.heightTex.needsUpdate = true;
+
+    this.uniforms.uTex.value = this.heightTex;
+    this.uniforms.uN.value = this.N;
+    this.uniforms.uCell.value = PLANE_W / this.N;
+
+    const geo = new THREE.PlaneGeometry(PLANE_W, PLANE_W, this.N - 1, this.N - 1);
+    this.mesh = new THREE.Mesh(geo, this.terrainMat);
+    this.wire = new THREE.Mesh(geo, this.wireMat);
+    for (const m of [this.mesh, this.wire]) {
+      m.rotation.x = -Math.PI / 2;
+      m.frustumCulled = false;
+      this.disk.add(m);
+    }
+    this.wire.visible = this.layers.wireframe;
+    this.refreshLabels();
+    this.rebuildRulerGeometry();
+  }
+
+  private refreshLabels() {
+    const HS = this.uniforms.uHS.value;
+    for (const item of this.labelItems) {
+      const e = item.entry;
+      let h = this.hAt(e.lon, e.lat);
+      if (e.type === 'pk' && e.realAlt != null) h = Math.max(h, e.realAlt);
+      else if (e.type === 'tr' && e.realAlt != null) h = Math.min(h, e.realAlt);
+      else h = Math.max(h, 0);
+      morphPos(
+        ((90 - e.lat) / 180) * DISK_RAD,
+        e.lon,
+        h * HS + (e.type === 'tr' ? -2 : 4),
+        this.gK,
+        this.gY,
+        item.p
+      );
+    }
+  }
+
+  private applyObserver() {
+    this.obs.ground = this.hUV(this.obs.u, this.obs.v);
+    this.obs.alt = this.obs.ground + this.obs.agl + this.obs.bonus;
+    const HS = this.uniforms.uHS.value;
+    this.uniforms.uObsAlt.value = this.obs.alt;
+    this.uniforms.uObsUv.value.set(this.obs.u, this.obs.v);
+
+    const g = this.obsGeo();
+    const s = ((90 - g.lat) / 180) * DISK_RAD;
+    // Anchor bottom-center of the Leuchtturm cleanly on terrain surface
+    const baseHeight = this.obs.alt * HS;
+    morphPos(s, g.lon, baseHeight, this.gK, this.gY, this.leuchtturm.group.position);
+    const n = morphNormal(s, g.lon, this.gK, this._v3b);
+    this.leuchtturm.group.quaternion.setFromUnitVectors(this._up, n);
+
+    this.slice.position.y = baseHeight + 0.05;
+    this.slice.visible =
+      this.layers.altitudeSlice &&
+      (this.mode === 'infrared' || this.mode === 'sight') &&
+      this.gm < 0.001;
+  }
+
+  public setObserver(lon: number, lat: number, realAlt?: number | null) {
+    const [x, y] = lonLatToPlaneXY(lon, lat);
+    this.obs.u = (x / DISK_RAD + 1) / 2;
+    this.obs.v = (y / DISK_RAD + 1) / 2;
+    this.obs.bonus = 0;
+    this.obs.ground = this.hUV(this.obs.u, this.obs.v);
+    if (realAlt != null) {
+      this.obs.bonus = realAlt - this.obs.ground;
+    }
+    this.applyObserver();
+    this.emitSnapshot();
+  }
+
+  public setObserverFromUV(u: number, v: number) {
+    this.obs.u = THREE.MathUtils.clamp(u, 0, 1);
+    this.obs.v = THREE.MathUtils.clamp(v, 0, 1);
+    this.obs.bonus = 0;
+    this.applyObserver();
+    this.emitSnapshot();
+  }
+
+  private raycastTerrain(
+    clientX: number,
+    clientY: number
+  ): { u: number; v: number; lat: number; lon: number; alt: number } | null {
+    this.ndc.set((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    this.disk.updateMatrixWorld();
+
+    // Globe mode raycast against actual terrain mesh for precision
+    if (this.gm > 0.4 && this.mesh) {
+      const hits = this.raycaster.intersectObject(this.mesh, false);
+      if (hits.length > 0 && hits[0].uv) {
+        const uv = hits[0].uv;
+        if (this.inDisc(uv.x, uv.y)) {
+          const x = (uv.x - 0.5) * PLANE_W;
+          const y = (uv.y - 0.5) * PLANE_W;
+          const r = Math.min(1, Math.hypot(x, y) / DISK_RAD);
+          return {
+            u: uv.x,
+            v: uv.y,
+            lat: 90 - 180 * r,
+            lon: Math.atan2(x, -y) / RAD_DEG,
+            alt: this.hUV(uv.x, uv.y),
+          };
+        }
+      }
+      return null;
+    }
+
+    // Flat disk raymarch in disk-local coords
+    this.invMatrix.copy(this.disk.matrixWorld).invert();
+    const o = this.raycaster.ray.origin.clone().applyMatrix4(this.invMatrix);
+    const d = this.raycaster.ray.direction.clone().transformDirection(this.invMatrix);
+    let s0 = 0;
+    for (let t = 0; t < 12000; t += 2) {
+      const x = o.x + d.x * t;
+      const y = o.y + d.y * t;
+      const z = o.z + d.z * t;
+      const u = x / PLANE_W + 0.5;
+      const v = 0.5 - z / PLANE_W;
+      if (!this.inDisc(u, v)) {
+        s0 = 0;
+        continue;
+      }
+      const sg = Math.sign(y - this.hUV(u, v) * this.uniforms.uHS.value);
+      if (s0 !== 0 && sg !== s0) {
+        const px = (u - 0.5) * PLANE_W;
+        const py = (v - 0.5) * PLANE_W;
+        const r = Math.min(1, Math.hypot(px, py) / DISK_RAD);
+        return {
+          u,
+          v,
+          lat: 90 - 180 * r,
+          lon: Math.atan2(px, -py) / RAD_DEG,
+          alt: this.hUV(u, v),
+        };
+      }
+      s0 = sg;
+    }
+    return null;
+  }
+
+  /* ---------- Multi-Point Distance Ruler ---------- */
+  public startRulerAt(lat: number, lon: number, alt: number) {
+    this.rulerPoints = [{ id: `${Date.now()}-0`, lat, lon, alt }];
+    this.rulerActive = true;
+    this.rebuildRulerGeometry();
+    this.emitSnapshot();
+  }
+
+  public measureFromLighthouseTo(lat: number, lon: number, alt: number) {
+    const g = this.obsGeo();
+    this.rulerPoints = [
+      { id: `${Date.now()}-npc`, lat: g.lat, lon: g.lon, alt: this.obs.alt },
+      { id: `${Date.now()}-dst`, lat, lon, alt },
+    ];
+    this.rulerActive = true;
+    this.rebuildRulerGeometry();
+    this.emitSnapshot();
+  }
+
+  public addRulerWaypoint(lat: number, lon: number, alt: number) {
+    this.rulerPoints.push({ id: `${Date.now()}-${this.rulerPoints.length}`, lat, lon, alt });
+    this.rulerActive = true;
+    this.rebuildRulerGeometry();
+    this.emitSnapshot();
+  }
+
+  public undoRulerPoint() {
+    if (this.rulerPoints.length > 0) {
+      this.rulerPoints.pop();
+      if (this.rulerPoints.length === 0) this.rulerActive = false;
+      this.rebuildRulerGeometry();
+      this.emitSnapshot();
+    }
+  }
+
+  public setRulerActive(active: boolean) {
+    this.rulerActive = active;
+    this.emitSnapshot();
+  }
+
+  public clearRuler() {
+    this.rulerPoints = [];
+    this.rulerActive = false;
+    this.rebuildRulerGeometry();
+    this.emitSnapshot();
+  }
+
+  private rebuildRulerGeometry() {
+    if (this.rulerLine) {
+      this.rulerGroup.remove(this.rulerLine);
+      this.rulerLine.geometry.dispose();
+      (this.rulerLine.material as THREE.Material).dispose();
+      this.rulerLine = null;
+    }
+    for (const pin of this.rulerPins) {
+      this.rulerGroup.remove(pin);
+      pin.geometry.dispose();
+      (pin.material as THREE.Material).dispose();
+    }
+    this.rulerPins = [];
+
+    if (this.rulerPoints.length === 0) return;
+
+    const HS = this.uniforms.uHS.value;
+    const pinGeo = new THREE.SphereGeometry(4.2, 14, 10);
+
+    for (let i = 0; i < this.rulerPoints.length; i++) {
+      const pt = this.rulerPoints[i];
+      const h = Math.max(this.hAt(pt.lon, pt.lat), 0) * HS + 3.5;
+      const pos = morphPos(((90 - pt.lat) / 180) * DISK_RAD, pt.lon, h, this.gK, this.gY);
+      const pinMat = new THREE.MeshBasicMaterial({
+        color: i === 0 ? 0xf59e0b : 0x2dd4bf,
+      });
+      const pin = new THREE.Mesh(pinGeo.clone(), pinMat);
+      pin.position.copy(pos);
+      this.rulerGroup.add(pin);
+      this.rulerPins.push(pin);
+    }
+    pinGeo.dispose();
+
+    if (this.rulerPoints.length >= 2) {
+      const linePts: number[] = [];
+      const stepsPerSeg = 36;
+      for (let i = 0; i < this.rulerPoints.length - 1; i++) {
+        const a = this.rulerPoints[i];
+        const b = this.rulerPoints[i + 1];
+        const [ax, ay] = lonLatToPlaneXY(a.lon, a.lat);
+        const [bx, by] = lonLatToPlaneXY(b.lon, b.lat);
+        for (let s = 0; s <= stepsPerSeg; s++) {
+          if (i > 0 && s === 0) continue;
+          const t = s / stepsPerSeg;
+          const x = ax + (bx - ax) * t;
+          const y = ay + (by - ay) * t;
+          const r = Math.min(1, Math.hypot(x, y) / DISK_RAD);
+          const lat = 90 - 180 * r;
+          const lon = Math.atan2(x, -y) / RAD_DEG;
+          const h = Math.max(this.hAt(lon, lat), 0) * HS + 3.0;
+          const p = morphPos(((90 - lat) / 180) * DISK_RAD, lon, h, this.gK, this.gY);
+          linePts.push(p.x, p.y, p.z);
+        }
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(linePts, 3));
+      const mat = new THREE.LineBasicMaterial({
+        color: 0x2dd4bf,
+        transparent: true,
+        opacity: 0.95,
+      });
+      this.rulerLine = new THREE.Line(geo, mat);
+      this.rulerLine.frustumCulled = false;
+      this.rulerGroup.add(this.rulerLine);
+    }
+  }
+
+  private computeRulerStats(): { segmentsKm: number[]; totalKm: number } {
+    const segmentsKm: number[] = [];
+    let totalKm = 0;
+    for (let i = 0; i < this.rulerPoints.length - 1; i++) {
+      const a = this.rulerPoints[i];
+      const b = this.rulerPoints[i + 1];
+      const km = haversineKm(a.lat, a.lon, b.lat, b.lon);
+      segmentsKm.push(km);
+      totalKm += km;
+    }
+    return { segmentsKm, totalKm };
+  }
+
+  /* ---------- Controls & Mode Setters ---------- */
+  public setMode(mode: TerrainMode) {
+    this.mode = mode;
+    const modeIdx = mode === 'terrain' ? 0 : mode === 'infrared' ? 1 : mode === 'sight' ? 2 : 3;
+    this.uniforms.uMode.value = modeIdx;
+    this.uniforms.uLOS.value = mode === 'sight' ? 1 : 0;
+    this.magSystem.uniforms.uIsolated.value = mode === 'magneticOnly' ? 1 : 0;
+
+    if (mode === 'magneticOnly') {
+      this.layers.magLines = true;
+      this.layers.magRings = true;
+      if (this.gTarget) this.toggleGlobe(false);
+    }
+
+    this.applyObserver();
+    this.emitSnapshot();
+  }
+
+  public setLayer<K extends keyof LayerToggles>(key: K, value: LayerToggles[K]) {
+    this.layers[key] = value;
+    if (key === 'graticule') this.uniforms.uGrat.value = value ? 1 : 0;
+    if (key === 'dayNight') this.uniforms.uDN.value = value ? 1 : 0;
+    if (key === 'faceted') this.uniforms.uFacet.value = value ? 1 : 0;
+    if (key === 'wireframe' && this.wire) this.wire.visible = Boolean(value);
+    if (key === 'seasonalSnow') this.uniforms.uSnow.value = value ? 1 : 0;
+    if (key === 'altitudeSlice') this.applyObserver();
+    this.emitSnapshot();
+  }
+
+  public setExaggeration(v: number) {
+    const clamped = THREE.MathUtils.clamp(v, 10, 500);
+    if (this.gTarget) this.exGlobe = clamped;
+    else this.exDisk = clamped;
+    this.applyExaggeration(this.exBlend());
+    this.emitSnapshot();
+  }
+
+  private exBlend(): number {
+    return this.exDisk * (1 - this.gm) + this.exGlobe * this.gm;
+  }
+
+  private applyExaggeration(v: number) {
+    this.uniforms.uHS.value = v / M_PER_UNIT;
+    this.refreshLabels();
+    this.applyObserver();
+    this.rebuildRulerGeometry();
+  }
+
+  public setBandStep(v: number) {
+    this.uniforms.uBand.value = v;
+    this.applyObserver();
+    this.emitSnapshot();
+  }
+
+  public setAgl(v: number) {
+    this.obs.agl = v;
+    this.obs.bonus = 0;
+    this.applyObserver();
+    this.emitSnapshot();
+  }
+
+  public setMeshDetail(detail: number) {
+    this.buildTerrain(detail);
+    this.applyObserver();
+    this.emitSnapshot();
+  }
+
+  public toggleFlip() {
+    if (this.gTarget) return;
+    this.flipTo = this.flipTo ? 0 : 1;
+    this.emitSnapshot();
+  }
+
+  public toggleGlobe(on?: boolean) {
+    const next = on !== undefined ? on : !this.gTarget;
+    this.gTarget = next ? 1 : 0;
+    if (next) {
+      if (this.eyeView) this.toggleEyeView(false);
+      this.stopRide();
+      this.flipTo = 0;
+      this.goal = { pos: new THREE.Vector3(0, 330, 1050), tgt: new THREE.Vector3(), n: 0 };
+    } else {
+      this.goal = { pos: new THREE.Vector3(0, 1250, 1450), tgt: new THREE.Vector3(), n: 0 };
+    }
+    this.emitSnapshot();
+  }
+
+  public setCameraPresetView(v: 'top' | 'tilt' | 'edge') {
+    const views: Record<'top' | 'tilt' | 'edge', [[number, number, number], [number, number, number]]> = {
+      top: [[0, 2300, 1], [0, 0, 0]],
+      tilt: [[0, 1250, 1450], [0, 0, 0]],
+      edge: [[0, 70, 2500], [0, 0, 0]],
+    };
+    const [p, t] = views[v];
+    this.goal = { pos: new THREE.Vector3(...p), tgt: new THREE.Vector3(...t), n: 0 };
+  }
+
+  public setGlobeBodyView(which: 'moon' | 'sun') {
+    const a = astro(this.simT);
+    if (which === 'moon') {
+      const dm = sphDir(a.mLat, a.mLon);
+      const side = new THREE.Vector3().crossVectors(dm, this._up).normalize();
+      if (side.lengthSq() < 0.1) side.set(1, 0, 0);
+      this.goal = {
+        pos: side.multiplyScalar(26000).add(new THREE.Vector3(0, 4000, 0)),
+        tgt: dm.clone().multiplyScalar(9600),
+        n: -60,
+      };
+    } else {
+      const ds = sphDir(a.sLat, a.sLon);
+      const side = new THREE.Vector3().crossVectors(ds, this._up).normalize();
+      this.goal = {
+        pos: ds.clone().multiplyScalar(-1500).addScaledVector(side, 500),
+        tgt: new THREE.Vector3(),
+        n: 0,
+      };
+    }
+  }
+
+  public toggleEyeView(force?: boolean) {
+    if (this.gTarget && !this.eyeView) return;
+    const next = force !== undefined ? force : !this.eyeView;
+    if (next === this.eyeView) return;
+    this.eyeView = next;
+    this.controls.enabled = !next;
+    if (next) {
+      this.flipTo = 0;
+      this.yaw = 0;
+      this.pitch = 0;
+      this.camera.fov = 70;
+      this.goal = null;
+      this.stopRide();
+    } else {
+      this.camera.fov = 50;
+      const m = this.leuchtturm.group.position.clone();
+      this.controls.target.copy(m);
+      this.camera.position.copy(m).add(new THREE.Vector3(0, 240, 420));
+    }
+    this.camera.updateProjectionMatrix();
+    this.emitSnapshot();
+  }
+
+  public reversePolarity() {
+    this.magSystem.uniforms.uDir.value *= -1;
+    this.emitSnapshot();
+  }
+
+  public setSpeed(val: string) {
+    this.speedValue = val;
+    this.anaMode = val === 'ana';
+    this.speed = this.anaMode ? 0 : Number(val);
+    this.emitSnapshot();
+  }
+
+  public jumpHours(hours: number) {
+    this.simT += hours * 36e5;
+    this.emitSnapshot();
+  }
+
+  public setNow() {
+    this.simT = Date.now();
+    this.emitSnapshot();
+  }
+
+  public setDayOfYear(doy: number) {
+    const tod = ((this.simT % 864e5) + 864e5) % 864e5;
+    const yr = new Date(this.simT).getUTCFullYear();
+    this.simT = Date.UTC(yr, 0, 1) + (doy - 1) * 864e5 + tod;
+    this.emitSnapshot();
+  }
+
+  public setSeason(season: 'mar' | 'jun' | 'sep' | 'dec') {
+    const map: Record<'mar' | 'jun' | 'sep' | 'dec', [number, number]> = {
+      mar: [2, 20],
+      jun: [5, 21],
+      sep: [8, 22],
+      dec: [11, 21],
+    };
+    const [m, d] = map[season];
+    const tod = ((this.simT % 864e5) + 864e5) % 864e5;
+    this.simT = Date.UTC(new Date(this.simT).getUTCFullYear(), m, d) + tod;
+    this.emitSnapshot();
+  }
+
+  private setSimDate(m: number, d: number, h: number) {
+    this.simT = Date.UTC(new Date(this.simT).getUTCFullYear(), m, d, h);
+    this.anaMode = false;
+  }
+
+  public startRide(mode: Exclude<RideSpeedMode, null>) {
+    if (this.gTarget) this.toggleGlobe(false);
+    if (this.eyeView) this.toggleEyeView(false);
+    this.flipTo = 0;
+    this.goal = null;
+    this.ride = mode;
+    this.controls.enabled = false;
+    if (mode === 'ana') {
+      this.setSpeed('ana');
+    } else if (mode === 'real') {
+      this.setSpeed('1');
+    } else {
+      this.setSpeed('2880');
+    }
+    this.emitSnapshot();
+  }
+
+  public stopRide() {
+    if (!this.ride) return;
+    this.ride = null;
+    if (!this.eyeView) this.controls.enabled = true;
+    this.emitSnapshot();
+  }
+
+  public goToPlace(placeId: string) {
+    const item = this.labelItems.find((i) => i.entry.id === placeId);
+    if (!item) return;
+    const e = item.entry;
+    this.stopRide();
+    this.flipTo = e.type === 'tr' && !this.gTarget ? 1 : 0;
+    if (this.eyeView) this.toggleEyeView(false);
+    this.setObserver(e.lon, e.lat, e.realAlt);
+    this.activePresetLabel = e.name;
+
+    const L = item.p;
+    const P = this.flipTo ? new THREE.Vector3(-L.x, -L.y, L.z) : L.clone();
+    if (this.gTarget) {
+      this.goal = {
+        pos: L.clone().add(L.clone().normalize().multiplyScalar(320)),
+        tgt: L.clone(),
+        n: 0,
+      };
+    } else {
+      const distOff = e.type === 'city' ? new THREE.Vector3(0, 170, 230) : new THREE.Vector3(0, 240, 310);
+      this.goal = { pos: P.clone().add(distOff), tgt: P, n: 0 };
+    }
+    this.emitSnapshot();
+  }
+
+  public applyPreset(name: string) {
+    this.stopRide();
+    if (this.gTarget) this.toggleGlobe(false);
+    if (this.eyeView) this.toggleEyeView(false);
+
+    const V = THREE.Vector3;
+    const view45 = () => {
+      this.goal = { pos: new V(0, 1400, 1400), tgt: new V(0, 0, 0), n: 0 };
+    };
+
+    const focusGeo = (lon: number, lat: number, alt: number | null, camOffset: THREE.Vector3, flipped = false) => {
+      this.flipTo = flipped ? 1 : 0;
+      this.setObserver(lon, lat, alt);
+      const s = ((90 - lat) / 180) * DISK_RAD;
+      const h = (alt ?? this.hAt(lon, lat)) * this.uniforms.uHS.value;
+      const L = morphPos(s, lon, h, this.gK, this.gY);
+      const P = flipped ? new V(-L.x, -L.y, L.z) : L.clone();
+      this.goal = { pos: P.clone().add(camOffset), tgt: P, n: 0 };
+    };
+
+    switch (name) {
+      case 'himalaya':
+        this.setMode('terrain');
+        this.setExaggeration(500);
+        focusGeo(86.925, 27.988, 8849, new V(0, 210, 290));
+        this.activePresetLabel = 'Himalaya & Tibetan Roof';
+        break;
+      case 'alps':
+        this.setMode('terrain');
+        this.setExaggeration(460);
+        focusGeo(6.865, 45.833, 4808, new V(0, 165, 230));
+        this.activePresetLabel = 'European Alps & Mont Blanc';
+        break;
+      case 'rockies':
+        this.setMode('terrain');
+        this.setExaggeration(460);
+        focusGeo(-111.5, 36.2, 2200, new V(0, 190, 260));
+        this.activePresetLabel = 'Rockies & Colorado Plateau';
+        break;
+      case 'andes':
+        this.setMode('terrain');
+        this.setExaggeration(480);
+        focusGeo(-70.011, -32.653, 6961, new V(0, 220, 290));
+        this.activePresetLabel = 'Patagonian Andes & Fjords';
+        break;
+      case 'rift':
+        this.setMode('terrain');
+        this.setExaggeration(460);
+        focusGeo(37.356, -3.067, 5895, new V(0, 200, 265));
+        this.activePresetLabel = 'East African Rift & Kilimanjaro';
+        break;
+      case 'japan':
+        this.setMode('terrain');
+        this.setExaggeration(480);
+        focusGeo(138.73, 35.36, 3776, new V(0, 185, 250));
+        this.activePresetLabel = 'Japan Arc & Pacific Rim';
+        break;
+      case 'mariana':
+        this.setMode('terrain');
+        this.setExaggeration(500);
+        focusGeo(142.2, 11.37, -10935, new V(0, 240, 320), true);
+        this.activePresetLabel = 'Mariana Abyss (Underside)';
+        break;
+      case 'midatlantic':
+        this.setMode('terrain');
+        this.setExaggeration(450);
+        focusGeo(-24.0, 56.0, -2500, new V(0, 260, 340), true);
+        this.activePresetLabel = 'Mid-Atlantic & Iceland Ridge';
+        break;
+      case 'disk':
+        this.setMode('terrain');
+        this.flipTo = 0;
+        this.setExaggeration(500);
+        view45();
+        this.activePresetLabel = 'Flat Disk 45° Overview';
+        break;
+      case 'depths':
+        this.setMode('terrain');
+        this.flipTo = 1;
+        this.setExaggeration(500);
+        view45();
+        this.activePresetLabel = 'Ocean Depths (Flipped 45°)';
+        break;
+      case 'magonly':
+        this.setMode('magneticOnly');
+        this.flipTo = 0;
+        this.setExaggeration(160);
+        this.goal = { pos: new V(0, 1080, 2450), tgt: new V(0, 0, 0), n: 0 };
+        this.activePresetLabel = 'Magnetic Field Only (N/S Polarity)';
+        break;
+      case 'sight':
+        this.setMode('sight');
+        this.flipTo = 0;
+        this.setExaggeration(500);
+        this.setObserver(86.925, 27.988, 8849);
+        {
+          const m = this.leuchtturm.group.position.clone();
+          this.goal = { pos: m.clone().add(new V(0, 480, 820)), tgt: m, n: 0 };
+        }
+        this.activePresetLabel = 'Eye of Sight (Everest)';
+        break;
+      case 'infra':
+        this.setBandStep(1000);
+        this.setMode('infrared');
+        this.flipTo = 0;
+        this.setExaggeration(500);
+        this.setObserver(16.37, 48.21, 3000);
+        view45();
+        this.activePresetLabel = 'Infrared Altitude Bands';
+        break;
+      case 'union':
+      case 'unioneye':
+        this.setMode('terrain');
+        this.flipTo = 0;
+        this.setExaggeration(300);
+        this.setSimDate(11, 21, 0);
+        this.setSpeed('3600');
+        this.setObserver(-83.27, -79.77, 700);
+        if (name === 'union') {
+          const m = this.leuchtturm.group.position.clone();
+          const u = new V(m.x, 0, m.z).normalize();
+          this.goal = { pos: m.clone().addScaledVector(u, -420).add(new V(0, 380, 0)), tgt: m, n: 0 };
+          this.activePresetLabel = 'Union Glacier 24h Sun';
+        } else {
+          this.toggleEyeView(true);
+          const g = this.obsGeo();
+          const a0 = astro(this.simT);
+          const sa = azAlt(g.lat, g.lon, a0.sLat, a0.sLon);
+          const dv = this.skyDir(sa.az, sa.alt);
+          this.yaw = Math.atan2(-dv.x, -dv.z);
+          this.pitch = Math.max(-1.4, Math.min(1.4, sa.alt * RAD_DEG));
+          this.activePresetLabel = 'Union Glacier Sky (Eye View)';
+        }
+        break;
+      case 'cupp':
+        this.setMode('terrain');
+        this.flipTo = 0;
+        this.setExaggeration(200);
+        this.setLayer('coffeeCup', true);
+        this.setSimDate(5, 21, 9);
+        this.setSpeed('3600');
+        this.setObserver(16.37, 48.21, null);
+        view45();
+        this.activePresetLabel = 'Coffee-Cup Caustic';
+        break;
+    }
+    this.emitSnapshot();
+  }
+
+  private skyDir(az: number, alt: number): THREE.Vector3 {
+    const x = (this.obs.u - 0.5) * PLANE_W;
+    const z = (0.5 - this.obs.v) * PLANE_W;
+    const r = Math.hypot(x, z);
+    const n = r < 1 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(-x / r, 0, -z / r);
+    const e = new THREE.Vector3(-n.z, 0, n.x);
+    const ca = Math.cos(alt * RAD_DEG);
+    const A = az * RAD_DEG;
+    return n
+      .multiplyScalar(Math.cos(A) * ca)
+      .addScaledVector(e, Math.sin(A) * ca)
+      .add(new THREE.Vector3(0, Math.sin(alt * RAD_DEG), 0));
+  }
+
+  private updateMorph(dt: number) {
+    if (this.gp !== this.gTarget) {
+      this.gp += (Math.sign(this.gTarget - this.gp) * dt) / 6;
+      if (Math.abs(this.gp - this.gTarget) < dt / 6) this.gp = this.gTarget;
+      this.gDirty = true;
+    }
+    if (this.gDirty) {
+      this.gDirty = false;
+      this.gm = this.gp * this.gp * (3 - 2 * this.gp);
+      this.gK = this.gm < 1e-6 ? 0 : (this.gm * Math.PI) / DISK_RAD;
+      this.gY = (this.gm * DISK_RAD) / Math.PI;
+      this.uniforms.uK.value = this.gK;
+      this.uniforms.uYoff.value = this.gY;
+      this.applyExaggeration(this.exBlend());
+    }
+  }
+
+  private updateAnalemma() {
+    const tod = ((this.simT % 864e5) + 864e5) % 864e5;
+    const t0 = Date.UTC(new Date(this.simT).getUTCFullYear(), 0, 1) + tod;
+    const a = this.anaL.geometry.attributes.position as THREE.BufferAttribute;
+    const g = this.anaG.geometry.attributes.position as THREE.BufferAttribute;
+    const p = this._v3;
+    for (let i = 0; i < 366; i++) {
+      const q = astro(t0 + i * 864e5);
+      gpos(q.sLon, q.sLat, HSUN, p);
+      a.setXYZ(i, p.x, p.y, p.z);
+      g.setXYZ(i, p.x, 3, p.z);
+    }
+    a.needsUpdate = true;
+    g.needsUpdate = true;
+  }
+
+  private startLoop() {
+    const tick = () => {
+      if (this.disposed) return;
+
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - this.lastTime) / 1000);
+      this.lastTime = now;
+
+      if (this.anaMode) {
+        this.anaAcc += dt;
+        while (this.anaAcc > 0.12) {
+          this.simT += 864e5;
+          this.anaAcc -= 0.12;
+        }
+      } else {
+        this.simT += dt * 1000 * this.speed;
+      }
+
+      const timeSec = now / 1000;
+      this.magSystem.uniforms.uTime.value = timeSec;
+      this.updateMorph(dt);
+
+      const isMagOnly = this.mode === 'magneticOnly';
+      this.magSystem.fieldLines.visible =
+        (isMagOnly || this.layers.magLines) && this.gm < 0.001;
+      this.magSystem.ringGroup.visible =
+        (isMagOnly || this.layers.magRings) && this.gm < 0.001;
+      this.rim.visible = this.gm < 0.001;
+      this.controls.maxPolarAngle = this.gm > 0.001 ? Math.PI : Math.PI / 2.02;
+      this.controls.minDistance = 8;
+      this.controls.maxDistance = 90000;
+
+      if (this.flip !== this.flipTo) {
+        this.flip += (Math.sign(this.flipTo - this.flip) * dt) / 1.4;
+        if (Math.abs(this.flip - this.flipTo) < dt / 1.4) this.flip = this.flipTo;
+      }
+      const easeFlip = this.flip * this.flip * (3 - 2 * this.flip);
+      this.disk.rotation.z = Math.PI * easeFlip;
+      this.water.visible = !isMagOnly && this.layers.water && easeFlip < 0.5;
+
+      if (this.goal) {
+        const lerpAlpha = 1 - Math.exp(-4.2 * dt);
+        this.camera.position.lerp(this.goal.pos, lerpAlpha);
+        this.controls.target.lerp(this.goal.tgt, lerpAlpha);
+        if (++this.goal.n > 110) this.goal = null;
+      }
+      this.controls.update();
+
+      // Always-active WASD / Arrows / Q-E / R-F navigation across all zoom levels
+      if (this.eyeView) {
+        const sp = (this.keys.ShiftLeft || this.keys.ShiftRight ? 220 : 45) * dt;
+        const f =
+          (this.keys.KeyW || this.keys.ArrowUp ? 1 : 0) -
+          (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0);
+        const sd =
+          (this.keys.KeyD || this.keys.ArrowRight ? 1 : 0) -
+          (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0);
+        if (f || sd) {
+          const dx = -Math.sin(this.yaw) * f + Math.cos(this.yaw) * sd;
+          const dz = -Math.cos(this.yaw) * f - Math.sin(this.yaw) * sd;
+          const nu = this.obs.u + (dx * sp) / PLANE_W;
+          const nv = this.obs.v - (dz * sp) / PLANE_W;
+          if (this.inDisc(nu, nv)) {
+            this.obs.u = nu;
+            this.obs.v = nv;
+            this.obs.bonus = 0;
+            this.applyObserver();
+          }
+        }
+        this.camera.position.set(
+          this.leuchtturm.group.position.x,
+          this.obs.alt * this.uniforms.uHS.value + 16,
+          this.leuchtturm.group.position.z
+        );
+        this.camera.rotation.order = 'YXZ';
+        this.camera.rotation.set(this.pitch, this.yaw, 0);
+        this.leuchtturm.group.visible = false;
+      } else {
+        this.leuchtturm.group.visible = true;
+        const camDist = this.camera.position.distanceTo(this.leuchtturm.group.position);
+        this.leuchtturm.update(timeSec, camDist);
+
+        const f =
+          (this.keys.KeyW || this.keys.ArrowUp ? 1 : 0) -
+          (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0);
+        const sd =
+          (this.keys.KeyD || this.keys.ArrowRight ? 1 : 0) -
+          (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0);
+        const rot = (this.keys.KeyE ? 1 : 0) - (this.keys.KeyQ ? 1 : 0);
+        const zm = (this.keys.KeyF ? 1 : 0) - (this.keys.KeyR ? 1 : 0);
+
+        if (f || sd || rot || zm) {
+          this.goal = null;
+          if (this.ride) this.stopRide();
+          const dist = this.camera.position.distanceTo(this.controls.target);
+          const boost = this.keys.ShiftLeft || this.keys.ShiftRight ? 3.0 : 1.0;
+
+          if (this.gm > 0.5) {
+            // In Globe mode, WASD orbits smoothly around the globe surface + R/F zooms
+            const off = this._v3.copy(this.camera.position).sub(this.controls.target);
+            this._sph.setFromVector3(off);
+            this._sph.theta -= sd * 1.15 * boost * dt;
+            this._sph.phi = THREE.MathUtils.clamp(
+              this._sph.phi - f * 1.05 * boost * dt,
+              0.05,
+              Math.PI - 0.05
+            );
+            if (rot) this._sph.theta -= rot * 1.2 * dt;
+            if (zm) {
+              this._sph.radius = THREE.MathUtils.clamp(
+                this._sph.radius * Math.exp(zm * 1.3 * boost * dt),
+                8,
+                90000
+              );
+            }
+            off.setFromSpherical(this._sph);
+            this.camera.position.copy(this.controls.target).add(off);
+          } else {
+            // Flat / Tilted Disk mode: pan camera + target across map proportional to zoom height
+            this.camera.getWorldDirection(this._v3);
+            this._v3.y = 0;
+            if (this._v3.lengthSq() < 1e-6) this._v3.set(0, 0, -1);
+            this._v3.normalize();
+            const rt = this._v3b.set(-this._v3.z, 0, this._v3.x);
+            const panSpeed = Math.max(dist, 35) * 0.92 * boost * dt;
+            const mv = this._v3c
+              .copy(this._v3)
+              .multiplyScalar(f)
+              .addScaledVector(rt, sd)
+              .multiplyScalar(panSpeed);
+            this.camera.position.add(mv);
+            this.controls.target.add(mv);
+
+            const off = this._v3.copy(this.camera.position).sub(this.controls.target);
+            if (rot) off.applyAxisAngle(this._up, -rot * 1.25 * dt);
+            if (zm) {
+              const nextLen = THREE.MathUtils.clamp(
+                off.length() * Math.exp(zm * 1.35 * boost * dt),
+                8,
+                90000
+              );
+              off.setLength(nextLen);
+            }
+            this.camera.position.copy(this.controls.target).add(off);
+          }
+        }
+      }
+
+      const a = astro(this.simT);
+      this.uniforms.uDecLag.value = astro(this.simT - 30 * 864e5).sLat * RAD_DEG;
+      this.uniforms.uSnow.value = this.layers.seasonalSnow && !isMagOnly ? 1 : 0;
+      this.trackG.visible = this.layers.sunTrack && !isMagOnly && this.gm < 0.001;
+      if (this.trackG.visible) this.updateAnalemma();
+
+      this.uniforms.uSun.value.set(a.sLat * RAD_DEG, a.sLon * RAD_DEG);
+      this.uniforms.uMoon.value.set(a.mLat * RAD_DEG, a.mLon * RAD_DEG);
+      this.uniforms.uMoonK.value = a.k;
+
+      const showSM = this.layers.sunMoon && !isMagOnly;
+      this.smGroup.forEach((o) => {
+        o.visible = showSM;
+      });
+
+      gpos(a.sLon, a.sLat, HSUN, this._sunPos);
+      gpos(a.mLon, a.mLat, HMOON, this._moonPos);
+      this.sun.position.copy(this._sunPos);
+      this.moon.position.copy(this._moonPos);
+      this.updateGlobeBodies(a, showSM);
+
+      this.setRing(this.sunRing, ((90 - a.sLat) / 180) * DISK_RAD, HSUN);
+      this.setRing(this.moonRing, ((90 - a.mLat) / 180) * DISK_RAD, HMOON);
+      this.setPin(this.sunPin, this._sunPos);
+      this.setPin(this.moonPin, this._moonPos);
+
+      const moonMat = this.moon.material as THREE.ShaderMaterial;
+      moonMat.uniforms.uE.value = a.e;
+      moonMat.uniforms.uS.value = a.waxing ? 1 : -1;
+      this.moon.lookAt(this.camera.position);
+
+      if (this.ride && !this.eyeView) {
+        this.disk.updateMatrixWorld();
+        const sw = this._v3.copy(this._sunPos).applyMatrix4(this.disk.matrixWorld);
+        const gw = this._v3b
+          .set(this._sunPos.x, 0, this._sunPos.z)
+          .applyMatrix4(this.disk.matrixWorld);
+        const cw = this._v3c.set(0, 0, 0).applyMatrix4(this.disk.matrixWorld);
+        const out = gw.clone().sub(cw);
+        out.y = 0;
+        if (out.lengthSq() < 1) out.set(0, 0, 1);
+        out.normalize();
+        const desiredPos = sw.clone().addScaledVector(out, 430).add(new THREE.Vector3(0, 230, 0));
+        this.camera.position.lerp(desiredPos, 1 - Math.exp(-4.0 * dt));
+        this.controls.target.lerp(gw.clone().lerp(cw, 0.2), 1 - Math.exp(-5.0 * dt));
+        this.camera.lookAt(this.controls.target);
+      }
+
+      // Project 3D map labels
+      this.disk.updateMatrixWorld();
+      for (const it of this.labelItems) {
+        const tp = it.entry.type;
+        if (isMagOnly && tp !== 'mag') {
+          it.el.style.display = 'none';
+          continue;
+        }
+        this._v3.copy(it.p).applyMatrix4(this.disk.matrixWorld);
+        const worldPos = this._v3b.copy(this._v3);
+        this._v3.project(this.camera);
+
+        let vis =
+          this._v3.z < 1 && Math.abs(this._v3.x) < 1.05 && Math.abs(this._v3.y) < 1.05;
+        if (tp === 'pk') vis = vis && this.layers.peakLabels && easeFlip < 0.5;
+        else if (tp === 'city') vis = vis && this.layers.cityLabels && easeFlip < 0.5;
+        else if (tp === 'tr')
+          vis = vis && this.layers.trenchLabels && (easeFlip > 0.5 || this.gm > 0.5);
+        else if (tp === 'mag')
+          vis = vis && (isMagOnly || this.layers.magRings) && this.gm < 0.001;
+        else vis = vis && this.layers.geoLabels;
+
+        if (this.gm > 0.5 && vis) {
+          const nr = worldPos.clone().normalize();
+          const toCam = this._v3c.copy(this.camera.position).sub(worldPos);
+          if (nr.dot(toCam) <= 0) vis = false;
+        }
+
+        it.el.style.display = vis ? 'block' : 'none';
+        if (vis) {
+          const dd = this.camera.position.distanceTo(worldPos);
+          const sc = Math.max(0.4, Math.min(1.25, (this.eyeView ? 2400 : 1150) / dd));
+          it.el.style.opacity = String(Math.max(0.4, Math.min(1, sc * 1.1)));
+          it.el.style.zIndex = String(Math.round(1e5 - dd));
+          it.el.style.transform = `translate(${(this._v3.x * 0.5 + 0.5) * window.innerWidth}px,${
+            (-this._v3.y * 0.5 + 0.5) * window.innerHeight
+          }px) translate(-50%,-100%) scale(${sc})`;
+        }
+      }
+
+      if (this.layers.coffeeCup) {
+        const g = this.obsGeo();
+        const S = azAlt(g.lat, g.lon, a.sLat, a.sLon);
+        this.callbacks.onCupCanvasUpdate?.(S.az, S.alt);
+      }
+
+      this.renderer.clear();
+      if (this.farG.visible) {
+        this.farCam.position.copy(this.camera.position);
+        this.farCam.quaternion.copy(this.camera.quaternion);
+        this.farCam.fov = this.camera.fov;
+        this.farCam.aspect = this.camera.aspect;
+        this.farCam.updateProjectionMatrix();
+        this.renderer.render(this.farScene, this.farCam);
+        this.renderer.clearDepth();
+      }
+      this.renderer.render(this.scene, this.camera);
+
+      if ((this.hudTimer += dt) > 0.25) {
+        this.hudTimer = 0;
+        this.emitSnapshot(a, easeFlip);
+      }
+
+      if (this.isSoftwareGl) this.afterDraw(tick);
+      else this.frameId = requestAnimationFrame(tick);
+    };
+
+    if (this.isSoftwareGl) this.afterDraw(tick);
+    else this.frameId = requestAnimationFrame(tick);
+  }
+
+  private afterDraw(cb: () => void) {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || !gl.fenceSync) {
+      this.frameId = window.setTimeout(cb, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private updateGlobeBodies(a: ReturnType<typeof astro>, show: boolean) {
+    const moonMat = this.moon.material as THREE.ShaderMaterial;
+    const sunMat = this.sun.material as THREE.MeshBasicMaterial;
+    const sunGlowMat = this.sunGlow.material as THREE.SpriteMaterial;
+    const sunFarMat = this.sunFar.material as THREE.MeshBasicMaterial;
+    const sunFarGlowMat = this.sunFarGlow.material as THREE.SpriteMaterial;
+    const starsMat = this.stars.material as THREE.PointsMaterial;
+
+    moonMat.uniforms.uG.value = this.gm > 0.6 ? 1 : 0;
+    if (this.gm <= 1e-4) {
+      this.farG.visible = false;
+      this.moon.scale.setScalar(1);
+      this.moonGlow.visible = true;
+      sunMat.opacity = 1;
+      sunGlowMat.opacity = 1;
+      return;
+    }
+
+    const sstep = (a0: number, b0: number, x: number) => {
+      const t = Math.max(0, Math.min(1, (x - a0) / (b0 - a0)));
+      return t * t * (3 - 2 * t);
+    };
+
+    const ds = sphDir(a.sLat, a.sLon, this._ds).applyQuaternion(this.disk.quaternion);
+    const dm = sphDir(a.mLat, a.mLon, this._dm).applyQuaternion(this.disk.quaternion);
+    const fs = sstep(0.75, 1, this.gm);
+    const fm = sstep(0.55, 1, this.gm);
+
+    morphPos(((90 - a.sLat) / 180) * DISK_RAD, a.sLon, HSUN, this.gK, this.gY, this.sun.position);
+    sunMat.opacity = 1 - fs;
+    sunGlowMat.opacity = 1 - fs;
+    this.sun.visible = show && fs < 0.98;
+
+    morphPos(((90 - a.mLat) / 180) * DISK_RAD, a.mLon, HMOON, this.gK, this.gY, this.moon.position);
+    this.moon.position.lerp(dm.clone().multiplyScalar(MOON_DIST), fm);
+    this.moon.scale.setScalar(1 + (MOON_RADIUS / 11 - 1) * fm);
+    this.moonGlow.visible = this.gm < 0.5;
+    moonMat.uniforms.uL.value.copy(ds);
+
+    this.farG.visible = true;
+    starsMat.opacity = this.gm;
+    this.stars.visible = this.gm > 0.3;
+    this.sunFar.visible = show && fs > 0.01;
+    this.sunFar.position.copy(ds).multiplyScalar(SUN_DIST);
+    sunFarMat.opacity = fs;
+    sunFarGlowMat.opacity = fs;
+  }
+
+  private emitSnapshot(a = astro(this.simT), easeFlip = this.flip * this.flip * (3 - 2 * this.flip)) {
+    const t = new Date(this.simT);
+    const doy = Math.floor((this.simT - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5) + 1;
+    const g = this.obsGeo();
+    const S = azAlt(g.lat, g.lon, a.sLat, a.sLon);
+    const M = azAlt(g.lat, g.lon, a.mLat, a.mLon);
+    const d0 = Math.floor(this.simT / 864e5) * 864e5;
+    let mn = 1e9;
+    let mx = -1e9;
+    for (let i = 0; i < 48; i++) {
+      const q = astro(d0 + i * 18e5);
+      const z = azAlt(g.lat, g.lon, q.sLat, q.sLon).alt;
+      if (z < mn) mn = z;
+      if (z > mx) mx = z;
+    }
+
+    // Compass
+    this.camera.getWorldDirection(this._v3);
+    const camAz = Math.atan2(this._v3.x, -this._v3.z);
+    const tp = this.eyeView
+      ? this.leuchtturm.group.position.clone().applyMatrix4(this.disk.matrixWorld)
+      : this.controls.target.clone();
+    const pAz = Math.hypot(tp.x, tp.z) < 15 ? camAz : Math.atan2(-tp.x, tp.z);
+    const lc = this.disk.worldToLocal(tp.clone());
+    const rr = Math.min(1, Math.hypot(lc.x, lc.z) / DISK_RAD);
+
+    const rulerStats = this.computeRulerStats();
+
+    this.callbacks.onSnapshot({
+      loaded: this.loaded,
+      loadingText: this.loadingText,
+      errorText: this.errorText,
+      mode: this.mode,
+      globeMode: Boolean(this.gTarget),
+      flipped: this.flipTo === 1,
+      eyeView: this.eyeView,
+      ride: this.ride,
+      speedValue: this.speedValue,
+      simTimeMs: this.simT,
+      dayOfYear: doy,
+      exaggeration: Math.round(this.exBlend()),
+      bandStep: this.uniforms.uBand.value,
+      agl: this.obs.agl,
+      meshDetail: this.N,
+      polarityDir: (this.magSystem.uniforms.uDir.value >= 0 ? 1 : -1) as 1 | -1,
+      sunLat: a.sLat,
+      sunLon: a.sLon,
+      moonLat: a.mLat,
+      moonLon: a.mLon,
+      moonPhaseName: phaseName(a.k, a.waxing),
+      moonIllumPct: Math.round(a.k * 100),
+      obsLat: g.lat,
+      obsLon: g.lon,
+      obsAlt: this.obs.alt,
+      obsSunAlt: S.alt,
+      obsSunAz: S.az,
+      obsSunDayMin: mn,
+      obsSunDayMax: mx,
+      obsMoonAlt: M.alt,
+      obsMoonAz: M.az,
+      dataMin: this.stats.min,
+      dataMax: this.stats.max,
+      compassDeg: (pAz - camAz) / RAD_DEG,
+      compassHeading: `${(90 - 180 * rr).toFixed(1)}° ${(Math.atan2(lc.x, lc.z) / RAD_DEG).toFixed(1)}°`,
+      compassEastLabel: easeFlip > 0.5 ? 'W' : 'E',
+      compassWestLabel: easeFlip > 0.5 ? 'E' : 'W',
+      activePresetLabel: this.activePresetLabel,
+      layers: { ...this.layers },
+      ruler: {
+        active: this.rulerActive,
+        points: [...this.rulerPoints],
+        segmentsKm: rulerStats.segmentsKm,
+        totalKm: rulerStats.totalKm,
+      },
+    });
+  }
+
+  public dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    this.cleanupFns.forEach((fn) => fn());
+
+    for (const item of this.labelItems) {
+      item.el.remove();
+    }
+    this.labelItems = [];
+
+    this.clearRuler();
+    this.leuchtturm.dispose();
+    this.magSystem.dispose();
+
+    this.mesh?.geometry.dispose();
+    this.heightTex?.dispose();
+    this.terrainMat.dispose();
+    this.wireMat.dispose();
+    this.rim.geometry.dispose();
+    (this.rim.material as THREE.Material).dispose();
+    this.water.geometry.dispose();
+    (this.water.material as THREE.Material).dispose();
+    this.slice.geometry.dispose();
+    (this.slice.material as THREE.Material).dispose();
+
+    this.controls.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}

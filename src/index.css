@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+:root {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
 html, body, #root {
   margin: 0;
   padding: 0;
@@ -7,4 +12,64 @@ html, body, #root {
   height: 100%;
   overflow: hidden;
   background: #03050a;
+  color: #e2ecf8;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle dark custom scrollbars for collapsible drawer */
+.drawer-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.drawer-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.drawer-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 3px;
+}
+.drawer-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+/* 3D projected labels */
+.map-label {
+  position: fixed;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  text-shadow: 0 0 4px #000, 0 0 4px #000, 0 1px 6px #000;
+  transform-origin: 50% 100%;
+  will-change: transform;
+  user-select: none;
+}
+.map-label.pk {
+  color: #f472b6;
+  cursor: pointer;
+}
+.map-label.tr {
+  color: #38bdf8;
+  cursor: pointer;
+}
+.map-label.city {
+  color: #f1f5f9;
+  cursor: pointer;
+}
+.map-label.geo {
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  pointer-events: none;
+}
+.map-label.mag {
+  color: #93c5fd;
+  font-weight: 600;
+  pointer-events: none;
 }
