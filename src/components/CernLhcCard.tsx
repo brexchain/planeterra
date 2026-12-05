@@ -1,14 +1,16 @@
 import React from 'react';
 import { Magnet, RefreshCw, Sparkles, X } from 'lucide-react';
-import { CernMagneticMode } from '../types/earth';
+import { CernMagneticMode, MagneticFlowMode } from '../types/earth';
 
 interface CernLhcCardProps {
   cernMode: CernMagneticMode;
+  magneticFlowMode: MagneticFlowMode;
   polarityDir: 1 | -1;
   cernVortexTwist: boolean;
   cernNullKm: number;
   navRigVisible: boolean;
   onSetCernMode: (mode: CernMagneticMode) => void;
+  onSetMagneticFlowMode: (mode: MagneticFlowMode) => void;
   onToggleVortexTwist: (enabled: boolean) => void;
   onReversePolarity: () => void;
   onHideCern: () => void;
@@ -16,11 +18,13 @@ interface CernLhcCardProps {
 
 export const CernLhcCard: React.FC<CernLhcCardProps> = ({
   cernMode,
+  magneticFlowMode,
   polarityDir,
   cernVortexTwist,
   cernNullKm,
   navRigVisible,
   onSetCernMode,
+  onSetMagneticFlowMode,
   onToggleVortexTwist,
   onReversePolarity,
   onHideCern,
@@ -140,8 +144,38 @@ export const CernLhcCard: React.FC<CernLhcCardProps> = ({
       )}
 
       <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-700/60">
-        <span className="text-[10.5px] font-mono-tabular">
-          <span className="text-sky-400">North Blue</span> · <span className="text-rose-400">South Red</span>
+        <div className="inline-flex rounded overflow-hidden border border-slate-600/50 text-[10px] font-medium">
+          <button
+            type="button"
+            onClick={(e) => {
+              onSetMagneticFlowMode('dc');
+              blurOnDone(e);
+            }}
+            className={`px-2 py-1 cursor-pointer ${
+              magneticFlowMode === 'dc'
+                ? 'bg-cyan-500/30 text-cyan-100'
+                : 'bg-slate-800/80 text-slate-300 hover:text-white'
+            }`}
+          >
+            DC
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              onSetMagneticFlowMode('ac');
+              blurOnDone(e);
+            }}
+            className={`px-2 py-1 cursor-pointer border-l border-slate-600/50 ${
+              magneticFlowMode === 'ac'
+                ? 'bg-cyan-500/30 text-cyan-100'
+                : 'bg-slate-800/80 text-slate-300 hover:text-white'
+            }`}
+          >
+            AC
+          </button>
+        </div>
+        <span className="text-[10px] font-mono-tabular">
+          <span className="text-sky-400">Up Blue</span> · <span className="text-rose-400">Down Red</span>
         </span>
         <button
           type="button"
@@ -149,7 +183,7 @@ export const CernLhcCard: React.FC<CernLhcCardProps> = ({
             onReversePolarity();
             blurOnDone(e);
           }}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800/85 border border-slate-600/50 text-slate-100 hover:border-sky-400 cursor-pointer font-medium"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800/85 border border-slate-600/50 text-slate-100 hover:border-sky-400 cursor-pointer font-medium"
         >
           <RefreshCw className="w-3 h-3" />
           {polarityDir > 0 ? 'N → S' : 'S → N'}

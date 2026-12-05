@@ -1,11 +1,172 @@
 import * as THREE from 'three';
-import { CernMagneticMode, MagneticPresetId } from '../types/earth';
+import { CernMagneticMode, MagneticFlowMode, MagneticPresetId } from '../types/earth';
 import { DISK_RAD } from './astronomy';
 
 const A1 = DISK_RAD;
 const A2 = 60;
 const REQ = DISK_RAD / 2;
-const MK = 20;
+const MK = 28;
+const CURVE_SAMPLES = 256;
+
+interface TracedCurve {
+  pts: Array<[number, number, number, number]>;
+  closed: boolean;
+}
+
+interface MagneticBundle {
+  dotGeo: THREE.BufferGeometry;
+  lineGeo: THREE.BufferGeometry;
+  tex: THREE.DataTexture;
+}
+
+function packCurvesToMagneticBundle(
+  curves: TracedCurve[],
+  dotSpacing: number,
+  minDots: number,
+  maxDots: number,
+  worldSpeed: number
+): MagneticBundle {
+  const validCurves: Array<{
+    pts: Array<[number, number, number, number]>;
+    S: number[];
+    totalS: number;
+    closed: boolean;
+  }> = [];
+
+  const lnb: number[] = [];
+  for (const c of curves) {
+    if (c.pts.length < 2) continue;
+    const S: number[] = [0];
+    for (let i = 1; i < c.pts.length; i++) {
+      const ds = Math.hypot(
+        c.pts[i][0] - c.pts[i - 1][0],
+        c.pts[i][1] - c.pts[i - 1][1],
+        c.pts[i][2] - c.pts[i - 1][2]
+      );
+      S.push(S[i - 1] + ds);
+    }
+    const totalS = S[S.length - 1];
+    if (totalS < 1e-3) continue;
+    validCurves.push({ pts: c.pts, S, totalS, closed: c.closed });
+    for (const v of c.pts) lnb.push(Math.log(Math.max(v[3], 1e-12)));
+  }
+
+  lnb.sort((a, b) => a - b);
+  const lo = lnb[Math.floor(lnb.length * 0.05)] ?? 0;
+  const hi = lnb[Math.floor(lnb.length * 0.95)] ?? 1;
+  const spanB = hi - lo || 1;
+
+  const numCurves = Math.max(1, validCurves.length);
+  const texData = new Float32Array(CURVE_SAMPLES * numCurves * 4);
+
+  const pos: number[] = [];
+  const aSeedT: number[] = [];
+  const aRow: number[] = [];
+  const aClosed: number[] = [];
+  const aSpeed: number[] = [];
+  const aStream: number[] = [];
+  const aDetail: number[] = [];
+
+  const linePos: number[] = [];
+  const lineS: number[] = [];
+  const lineB: number[] = [];
+  const linePol: number[] = [];
+  const lineIdx: number[] = [];
+  let lineBase = 0;
+
+  for (let row = 0; row < validCurves.length; row++) {
+    const { pts, S, totalS, closed } = validCurves[row];
+    const rowBase = row * CURVE_SAMPLES * 4;
+    let segIdx = 0;
+
+    for (let k = 0; k < CURVE_SAMPLES; k++) {
+      const targetS = (k / (CURVE_SAMPLES - 1)) * totalS;
+      while (segIdx < S.length - 2 && S[segIdx + 1] < targetS) {
+        segIdx++;
+      }
+      const s0 = S[segIdx];
+      const s1 = S[segIdx + 1];
+      const f = s1 > s0 ? (targetS - s0) / (s1 - s0) : 0;
+      const p0 = pts[segIdx];
+      const p1 = pts[segIdx + 1];
+
+      const x = p0[0] + (p1[0] - p0[0]) * f;
+      const y = p0[1] + (p1[1] - p0[1]) * f;
+      const z = p0[2] + (p1[2] - p0[2]) * f;
+      const bVal = p0[3] + (p1[3] - p0[3]) * f;
+      const bn = Math.max(0, Math.min(1, (Math.log(Math.max(bVal, 1e-12)) - lo) / spanB));
+
+      const o = rowBase + k * 4;
+      texData[o] = x;
+      texData[o + 1] = y;
+      texData[o + 2] = z;
+      texData[o + 3] = bn;
+    }
+
+    // Build matching polyline segments for optional Magnetic Lines mode
+    for (let i = 0; i < pts.length; i++) {
+      const tNorm = S[i] / totalS;
+      const bn = Math.max(0, Math.min(1, (Math.log(Math.max(pts[i][3], 1e-12)) - lo) / spanB));
+      const cycPol = closed ? Math.sin(tNorm * Math.PI * 2) : 1 - 2 * tNorm;
+      linePos.push(pts[i][0], pts[i][1], pts[i][2]);
+      lineS.push(S[i]);
+      lineB.push(bn);
+      linePol.push(cycPol);
+      if (i > 0) lineIdx.push(lineBase + i - 1, lineBase + i);
+    }
+    lineBase += pts.length;
+
+    const rowV = (row + 0.5) / numCurves;
+    const numDots = Math.max(minDots, Math.min(maxDots, Math.round(totalS / dotSpacing)));
+    const speedNorm = Math.max(0.18, Math.min(2.6, worldSpeed / Math.max(totalS, 24)));
+    const stagger = ((row * 0.37) % 1) / numDots;
+
+    for (let d = 0; d < numDots; d++) {
+      const t = (d / numDots + stagger) % 1;
+      const sIdx = Math.min(CURVE_SAMPLES - 1, Math.floor(t * (CURVE_SAMPLES - 1)));
+      const o = rowBase + sIdx * 4;
+      pos.push(texData[o], texData[o + 1], texData[o + 2]);
+      aSeedT.push(t);
+      aRow.push(rowV);
+      aClosed.push(closed ? 1.0 : 0.0);
+      aSpeed.push(speedNorm);
+      // Balanced North (+1) and South (-1) counter-flowing streams across both normal & dense subsets
+      aStream.push((Math.floor(d / 2) + row) % 2 === 0 ? 1.0 : -1.0);
+      aDetail.push(d % 2 === 1 ? 1.0 : 0.0);
+    }
+  }
+
+  const tex = new THREE.DataTexture(
+    texData,
+    CURVE_SAMPLES,
+    numCurves,
+    THREE.RGBAFormat,
+    THREE.FloatType
+  );
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+
+  const dotGeo = new THREE.BufferGeometry();
+  dotGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  dotGeo.setAttribute('aSeedT', new THREE.Float32BufferAttribute(aSeedT, 1));
+  dotGeo.setAttribute('aRow', new THREE.Float32BufferAttribute(aRow, 1));
+  dotGeo.setAttribute('aClosed', new THREE.Float32BufferAttribute(aClosed, 1));
+  dotGeo.setAttribute('aSpeed', new THREE.Float32BufferAttribute(aSpeed, 1));
+  dotGeo.setAttribute('aStream', new THREE.Float32BufferAttribute(aStream, 1));
+  dotGeo.setAttribute('aDetail', new THREE.Float32BufferAttribute(aDetail, 1));
+
+  const lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePos, 3));
+  lineGeo.setAttribute('aS', new THREE.Float32BufferAttribute(lineS, 1));
+  lineGeo.setAttribute('aB', new THREE.Float32BufferAttribute(lineB, 1));
+  lineGeo.setAttribute('aPol', new THREE.Float32BufferAttribute(linePol, 1));
+  lineGeo.setIndex(new THREE.Uint32BufferAttribute(lineIdx, 1));
+
+  return { dotGeo, lineGeo, tex };
+}
 
 function loopB(a: number, n: number, r: number, y: number): [number, number] {
   let bx = 0;
@@ -77,15 +238,17 @@ function traceAxisymmetricPolyline(
   return { pts, closed };
 }
 
-function buildAxisymmetricGeometry(
+function buildAxisymmetricMagneticBundle(
   vecFn: (r: number, y: number) => [number, number],
   seeds: Array<[number, number]>,
   nearestRadius: (r: number, y: number) => number,
   azimuthCount = MK,
   maxRadiusBound = 2300,
-  stepClamp: [number, number] = [1.5, 16]
-): THREE.BufferGeometry {
-  const polys: Array<Array<[number, number, number]>> = [];
+  stepClamp: [number, number] = [1.5, 16],
+  dotSpacing = 13,
+  worldSpeed = 190
+): MagneticBundle {
+  const radialPolys: Array<{ pts: Array<[number, number, number]>; closed: boolean }> = [];
   for (const [r0, y0] of seeds) {
     const fw = traceAxisymmetricPolyline(vecFn, r0, y0, 1, nearestRadius, maxRadiusBound, stepClamp);
     const bw = fw.closed
@@ -95,55 +258,26 @@ function buildAxisymmetricGeometry(
     const seed: [number, number, number] = [r0, y0, Math.hypot(b0[0], b0[1]) || 1e-12];
     const pts = [...bw.pts.reverse(), seed, ...fw.pts];
     if (fw.closed) pts.push(seed);
-    polys.push(pts);
+    radialPolys.push({ pts, closed: fw.closed });
   }
 
-  const lnb: number[] = [];
-  for (const q of polys) {
-    for (const v of q) lnb.push(Math.log(v[2]));
-  }
-  lnb.sort((a, b) => a - b);
-  const lo = lnb[Math.floor(lnb.length * 0.05)] ?? 0;
-  const hi = lnb[Math.floor(lnb.length * 0.95)] ?? 1;
-
-  const pos: number[] = [];
-  const aS: number[] = [];
-  const aB: number[] = [];
-  const aPol: number[] = [];
-  const idx: number[] = [];
-  let base = 0;
-
-  for (const q of polys) {
-    const S: number[] = [0];
-    for (let i = 1; i < q.length; i++) {
-      S.push(S[i - 1] + Math.hypot(q[i][0] - q[i - 1][0], q[i][1] - q[i - 1][1]));
-    }
-    const totalS = S[S.length - 1] || 1;
-    const Bn = q.map((v) => Math.max(0, Math.min(1, (Math.log(v[2]) - lo) / (hi - lo || 1))));
-    const polArr = S.map((s) => 1 - 2 * (s / totalS));
-
+  const curves: TracedCurve[] = [];
+  for (const q of radialPolys) {
     for (let m = 0; m < azimuthCount; m++) {
       const ph = (m / azimuthCount) * 2 * Math.PI;
       const c = Math.cos(ph);
       const sn = Math.sin(ph);
-      for (let i = 0; i < q.length; i++) {
-        pos.push(q[i][0] * c, q[i][1], q[i][0] * sn);
-        aS.push(S[i]);
-        aB.push(Bn[i]);
-        aPol.push(polArr[i]);
-        if (i > 0) idx.push(base + i - 1, base + i);
-      }
-      base += q.length;
+      const pts3d: Array<[number, number, number, number]> = q.pts.map((p) => [
+        p[0] * c,
+        p[1],
+        p[0] * sn,
+        p[2],
+      ]);
+      curves.push({ pts: pts3d, closed: q.closed });
     }
   }
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('aS', new THREE.Float32BufferAttribute(aS, 1));
-  geo.setAttribute('aB', new THREE.Float32BufferAttribute(aB, 1));
-  geo.setAttribute('aPol', new THREE.Float32BufferAttribute(aPol, 1));
-  geo.setIndex(new THREE.Uint32BufferAttribute(idx, 1));
-  return geo;
+  return packCurvesToMagneticBundle(curves, dotSpacing, 20, 110, worldSpeed);
 }
 
 /* ---------- 4-Magnet 90° Dielectric Funnel ("Trichter") Model ---------- */
@@ -227,13 +361,15 @@ function fieldVecFourPole3D(x: number, y: number, z: number): [number, number, n
   return evalCoilSegments(FOUR_POLE_COILS, x, y, z, 2.5);
 }
 
-function trace3DStreamlines(
+function trace3DStreamlineBundle(
   evalFn: (x: number, y: number, z: number) => [number, number, number],
   seeds: Array<[number, number, number]>,
   nearestDistFn: (x: number, y: number, z: number) => number,
   maxRadiusBound: number,
-  stepClamp: [number, number]
-): THREE.BufferGeometry {
+  stepClamp: [number, number],
+  dotSpacing = 12,
+  worldSpeed = 190
+): MagneticBundle {
   const traceOne = (x0: number, y0: number, z0: number, dir: number) => {
     const stepFn = (x: number, y: number, z: number): [number, number, number, number] => {
       const b = evalFn(x, y, z);
@@ -269,7 +405,7 @@ function trace3DStreamlines(
     return { pts, closed };
   };
 
-  const polys: Array<Array<[number, number, number, number]>> = [];
+  const curves: TracedCurve[] = [];
   for (const [x0, y0, z0] of seeds) {
     const fw = traceOne(x0, y0, z0, 1);
     const bw = fw.closed ? { pts: [] } : traceOne(x0, y0, z0, -1);
@@ -277,56 +413,13 @@ function trace3DStreamlines(
     const seed: [number, number, number, number] = [x0, y0, z0, Math.hypot(b0[0], b0[1], b0[2]) || 1e-12];
     const pts = [...bw.pts.reverse(), seed, ...fw.pts];
     if (fw.closed) pts.push(seed);
-    polys.push(pts);
+    curves.push({ pts, closed: fw.closed });
   }
 
-  const lnb: number[] = [];
-  for (const q of polys) {
-    for (const v of q) lnb.push(Math.log(v[3]));
-  }
-  lnb.sort((a, b) => a - b);
-  const lo = lnb[Math.floor(lnb.length * 0.05)] ?? 0;
-  const hi = lnb[Math.floor(lnb.length * 0.95)] ?? 1;
-
-  const pos: number[] = [];
-  const aS: number[] = [];
-  const aB: number[] = [];
-  const aPol: number[] = [];
-  const idx: number[] = [];
-  let base = 0;
-
-  for (const q of polys) {
-    const S: number[] = [0];
-    for (let i = 1; i < q.length; i++) {
-      S.push(
-        S[i - 1] +
-          Math.hypot(q[i][0] - q[i - 1][0], q[i][1] - q[i - 1][1], q[i][2] - q[i - 1][2])
-      );
-    }
-    const totalS = S[S.length - 1] || 1;
-    const Bn = q.map((v) => Math.max(0, Math.min(1, (Math.log(v[3]) - lo) / (hi - lo || 1))));
-    const polArr = S.map((s) => 1 - 2 * (s / totalS));
-
-    for (let i = 0; i < q.length; i++) {
-      pos.push(q[i][0], q[i][1], q[i][2]);
-      aS.push(S[i]);
-      aB.push(Bn[i]);
-      aPol.push(polArr[i]);
-      if (i > 0) idx.push(base + i - 1, base + i);
-    }
-    base += q.length;
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('aS', new THREE.Float32BufferAttribute(aS, 1));
-  geo.setAttribute('aB', new THREE.Float32BufferAttribute(aB, 1));
-  geo.setAttribute('aPol', new THREE.Float32BufferAttribute(aPol, 1));
-  geo.setIndex(new THREE.Uint32BufferAttribute(idx, 1));
-  return geo;
+  return packCurvesToMagneticBundle(curves, dotSpacing, 20, 110, worldSpeed);
 }
 
-function buildFourPoleDielectricGeometry(): THREE.BufferGeometry {
+function buildFourPoleDielectricBundle(): MagneticBundle {
   const seeds: Array<[number, number, number]> = [];
 
   for (const rAxis of [3.5, 14, 28, 42]) {
@@ -367,7 +460,7 @@ function buildFourPoleDielectricGeometry(): THREE.BufferGeometry {
     }
   }
 
-  return trace3DStreamlines(
+  return trace3DStreamlineBundle(
     fieldVecFourPole3D,
     seeds,
     (x, y, z) => {
@@ -375,7 +468,9 @@ function buildFourPoleDielectricGeometry(): THREE.BufferGeometry {
       return Math.min(Math.hypot(x, y, z), Math.abs(rr - R_ANT_FUNNEL), Math.abs(rr - R_NP_FUNNEL));
     },
     2350,
-    [2.2, 11.5]
+    [2.2, 11.5],
+    12,
+    190
   );
 }
 
@@ -520,7 +615,7 @@ function buildCernFourPoleCoils(): CoilSeg[] {
 
 const CERN_FOUR_POLE_COILS = buildCernFourPoleCoils();
 
-function buildCernGeometry(mode: CernMagneticMode, twistEnabled: boolean): THREE.BufferGeometry {
+function buildCernMagneticBundle(mode: CernMagneticMode, twistEnabled: boolean): MagneticBundle {
   if (mode === 'oneRing') {
     const seeds: Array<[number, number, number]> = [];
     // Inside CERN's single ring
@@ -562,7 +657,7 @@ function buildCernGeometry(mode: CernMagneticMode, twistEnabled: boolean): THREE
       }
     }
 
-    return trace3DStreamlines(
+    return trace3DStreamlineBundle(
       (x, y, z) => evalCernOneRingField(x, y, z, twistEnabled),
       seeds,
       (x, y, z) => {
@@ -572,7 +667,9 @@ function buildCernGeometry(mode: CernMagneticMode, twistEnabled: boolean): THREE
         return Math.min(rC, rN, rNull * 0.75 + 2.0);
       },
       390,
-      [0.8, 4.2]
+      [0.8, 4.2],
+      4.5,
+      54
     );
   }
 
@@ -590,13 +687,15 @@ function buildCernGeometry(mode: CernMagneticMode, twistEnabled: boolean): THREE
       [60, 0],
       [72, 0],
     ];
-    return buildAxisymmetricGeometry(
+    return buildAxisymmetricMagneticBundle(
       cernFieldTwoNested,
       seeds,
       (r, y) => Math.min(Math.hypot(r - CERN_R_OUTER, y), Math.hypot(r - CERN_R_INNER, y)),
-      18,
+      22,
       145,
-      [0.32, 2.0]
+      [0.32, 2.0],
+      4.0,
+      46
     );
   }
 
@@ -622,7 +721,7 @@ function buildCernGeometry(mode: CernMagneticMode, twistEnabled: boolean): THREE
     }
   }
 
-  return trace3DStreamlines(
+  return trace3DStreamlineBundle(
     (x, y, z) => evalCoilSegments(CERN_FOUR_POLE_COILS, x, y, z, 0.35),
     seeds,
     (x, y, z) => {
@@ -630,21 +729,30 @@ function buildCernGeometry(mode: CernMagneticMode, twistEnabled: boolean): THREE
       return Math.min(Math.hypot(x, y, z), Math.abs(rr - CERN_QUAD_R), Math.abs(rr - CERN_R_OUTER));
     },
     130,
-    [0.35, 1.8]
+    [0.35, 1.8],
+    3.5,
+    42
   );
 }
 
 export interface MagneticSystem {
+  fieldDots: THREE.Points;
   fieldLines: THREE.LineSegments;
   ringGroup: THREE.Group;
   cernGroup: THREE.Group;
   uniforms: {
     uTime: { value: number };
     uDir: { value: number };
+    uFlowMode: { value: number };
     uIsolated: { value: number };
+    uPixelRatio: { value: number };
   };
+  setDotsVisible: (visible: boolean) => void;
+  setLinesVisible: (visible: boolean) => void;
   setPreset: (preset: MagneticPresetId) => void;
   getPreset: () => MagneticPresetId;
+  setFlowMode: (mode: MagneticFlowMode) => void;
+  getFlowMode: () => MagneticFlowMode;
   setCernActive: (active: boolean) => void;
   setCernMode: (mode: CernMagneticMode) => void;
   getCernMode: () => CernMagneticMode;
@@ -658,12 +766,17 @@ export function createMagneticSystem(): MagneticSystem {
   const uniforms = {
     uTime: { value: 0 },
     uDir: { value: 1 },
+    uFlowMode: { value: 0 }, // 0 = DC Counter-Toroidal flow, 1 = AC Up/Down oscillation
     uIsolated: { value: 0 },
+    uPixelRatio: { value: 1 },
   };
 
-  // Thinner, crisp dual-polarity (Blue = North, Red = South) field lines
-  const fieldMaterial = new THREE.ShaderMaterial({
-    uniforms,
+  const lineMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: uniforms.uTime,
+      uDir: uniforms.uDir,
+      uIsolated: uniforms.uIsolated,
+    },
     transparent: true,
     depthWrite: false,
     blending: THREE.NormalBlending,
@@ -692,15 +805,117 @@ export function createMagneticSystem(): MagneticSystem {
         vec3 polColor = mix(southRed, northBlue, t);
         float midBlend = 1.0 - smoothstep(0.0, 0.22, abs(p));
         polColor = mix(polColor, midNeutral, midBlend * 0.45);
-        float baseAlpha = mix(0.24, 0.64, vB) * (0.58 + 0.42 * pulse);
-        float alpha = clamp(baseAlpha * (uIsolated > 0.5 ? 1.32 : 0.85), 0.14, 0.92);
+        float baseAlpha = mix(0.20, 0.56, vB) * (0.58 + 0.42 * pulse);
+        float alpha = clamp(baseAlpha * (uIsolated > 0.5 ? 1.15 : 0.72), 0.10, 0.84);
         gl_FragColor = vec4(polColor, alpha);
       }
     `,
   });
 
-  const cachedLineGeos: Partial<Record<MagneticPresetId, THREE.BufferGeometry>> = {};
-  const cachedCernGeos: Record<string, THREE.BufferGeometry> = {};
+  const makeDotMaterial = (initialTex: THREE.DataTexture) =>
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: uniforms.uTime,
+        uDir: uniforms.uDir,
+        uFlowMode: uniforms.uFlowMode,
+        uIsolated: uniforms.uIsolated,
+        uPixelRatio: uniforms.uPixelRatio,
+        uCurveTex: { value: initialTex },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: `
+        uniform sampler2D uCurveTex;
+        uniform float uTime, uDir, uFlowMode, uIsolated, uPixelRatio;
+        attribute float aSeedT;
+        attribute float aRow;
+        attribute float aClosed;
+        attribute float aSpeed;
+        attribute float aStream;
+        attribute float aDetail;
+        varying float vB, vPol, vEdgeFade, vPulse;
+
+        vec4 sampleCurve(float t, float rowV) {
+          float s = clamp(t, 0.0, 1.0) * 255.0;
+          float i0 = floor(s);
+          float i1 = min(255.0, i0 + 1.0);
+          float f = s - i0;
+          vec4 p0 = texture2D(uCurveTex, vec2((i0 + 0.5) / 256.0, rowV));
+          vec4 p1 = texture2D(uCurveTex, vec2((i1 + 0.5) / 256.0, rowV));
+          return mix(p0, p1, f);
+        }
+
+        void main() {
+          // Double the dot density in Magnetic Only view; keep Terrain overlay clean
+          if (aDetail > 0.5 && uIsolated < 0.5) {
+            gl_PointSize = 0.0;
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
+
+          float dirStream = uDir * aStream;
+          float t;
+          float polSign;
+          if (uFlowMode < 0.5) {
+            // DC Counter-Toroidal: North (+1) shoots one way, South (-1) shoots opposite way
+            t = fract(aSeedT + uTime * 0.24 * aSpeed * dirStream);
+            polSign = dirStream;
+            vPulse = 0.78 + 0.22 * sin(t * 18.84955 - uTime * 3.4 * dirStream);
+          } else {
+            // AC Up/Down: North & South streams surge up and down in opposite phase
+            float omega = 2.6;
+            float osc = sin(uTime * omega);
+            float vel = cos(uTime * omega);
+            float amp = clamp(0.16 * aSpeed, 0.06, 0.26);
+            t = fract(aSeedT + amp * osc * dirStream);
+            polSign = dirStream * vel;
+            vPulse = 0.68 + 0.32 * abs(vel);
+          }
+
+          vec4 cur = sampleCurve(t, aRow);
+          vPol = clamp(polSign, -1.0, 1.0);
+          vB = cur.a;
+          vEdgeFade = aClosed > 0.5 ? 1.0 : smoothstep(0.0, 0.07, t) * (1.0 - smoothstep(0.93, 1.0, t));
+
+          vec4 mvPosition = modelViewMatrix * vec4(cur.xyz, 1.0);
+          float sizeBase = mix(3400.0, 5600.0, cur.a) * (uIsolated > 0.5 ? 1.25 : 1.0);
+          float maxPx = uIsolated > 0.5 ? 11.0 : 8.2;
+          gl_PointSize = clamp((sizeBase * uPixelRatio) / max(-mvPosition.z, 120.0), 2.3, maxPx);
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        uniform float uIsolated;
+        varying float vB, vPol, vEdgeFade, vPulse;
+        void main() {
+          vec2 c = gl_PointCoord - 0.5;
+          float r = length(c) * 2.0;
+          if (r > 1.0) discard;
+
+          float core = exp(-r * r * 4.8);
+          float halo = smoothstep(1.0, 0.12, r) * 0.52;
+          float shape = max(core, halo);
+
+          vec3 northBlue = vec3(0.20, 0.74, 1.00);
+          vec3 midSilver = vec3(0.90, 0.95, 1.00);
+          vec3 southRed = vec3(1.00, 0.26, 0.32);
+
+          float t = smoothstep(-0.35, 0.35, vPol);
+          vec3 polColor = mix(southRed, northBlue, t);
+          float midBlend = 1.0 - smoothstep(0.0, 0.22, abs(vPol));
+          polColor = mix(polColor, midSilver, midBlend * 0.45);
+          polColor = mix(polColor, vec3(1.0), core * 0.42);
+
+          float alpha = shape * vEdgeFade * mix(0.46, 0.96, vB) * vPulse * (uIsolated > 0.5 ? 1.0 : 0.88);
+          if (alpha < 0.02) discard;
+          gl_FragColor = vec4(polColor, alpha);
+        }
+      `,
+    });
+
+  const cachedBundles: Partial<Record<MagneticPresetId, MagneticBundle>> = {};
+  const cachedCernBundles: Record<string, MagneticBundle> = {};
   const ringGeometries: THREE.BufferGeometry[] = [];
   const ringMaterials: THREE.Material[] = [];
 
@@ -759,11 +974,11 @@ export function createMagneticSystem(): MagneticSystem {
     addTorusTo(ringSubGroups.fourPoleDielectric, 44, 2.4, 0x38bdf8, 0.9, R_ANT_FUNNEL * sx, -2, R_ANT_FUNNEL * cz);
   }
 
-  const getGeometryForPreset = (preset: MagneticPresetId): THREE.BufferGeometry => {
-    const existing = cachedLineGeos[preset];
+  const getBundleForPreset = (preset: MagneticPresetId): MagneticBundle => {
+    const existing = cachedBundles[preset];
     if (existing) return existing;
 
-    let built: THREE.BufferGeometry;
+    let built: MagneticBundle;
     if (preset === 'twoRing') {
       const seeds: Array<[number, number]> = [
         [8, 0],
@@ -773,7 +988,7 @@ export function createMagneticSystem(): MagneticSystem {
         ...geoSeries(28, 460, 10).map((d): [number, number] => [A1 - d, 0]),
         ...geoSeries(30, 880, 10).map((d): [number, number] => [A1 + d, 0]),
       ];
-      built = buildAxisymmetricGeometry(fieldVecTwoRing, seeds, (r, y) =>
+      built = buildAxisymmetricMagneticBundle(fieldVecTwoRing, seeds, (r, y) =>
         Math.min(Math.hypot(r - A1, y), Math.hypot(r - A2, y))
       );
     } else if (preset === 'equatorRing') {
@@ -792,20 +1007,27 @@ export function createMagneticSystem(): MagneticSystem {
         [930, 0],
         [1120, 0],
       ];
-      built = buildAxisymmetricGeometry(fieldVecEquatorRing, seeds, (r, y) =>
+      built = buildAxisymmetricMagneticBundle(fieldVecEquatorRing, seeds, (r, y) =>
         Math.hypot(r - REQ, y)
       );
     } else {
-      built = buildFourPoleDielectricGeometry();
+      built = buildFourPoleDielectricBundle();
     }
 
-    cachedLineGeos[preset] = built;
+    cachedBundles[preset] = built;
     return built;
   };
 
   let currentPreset: MagneticPresetId = 'twoRing';
-  const fieldLines = new THREE.LineSegments(getGeometryForPreset('twoRing'), fieldMaterial);
+  let currentFlowMode: MagneticFlowMode = 'dc';
+  const initGlobalBundle = getBundleForPreset('twoRing');
+  const globalDotMaterial = makeDotMaterial(initGlobalBundle.tex);
+  const fieldDots = new THREE.Points(initGlobalBundle.dotGeo, globalDotMaterial);
+  fieldDots.frustumCulled = false;
+
+  const fieldLines = new THREE.LineSegments(initGlobalBundle.lineGeo, lineMaterial);
   fieldLines.frustumCulled = false;
+  fieldLines.visible = false;
 
   const syncRingVisibility = (preset: MagneticPresetId) => {
     (Object.keys(ringSubGroups) as MagneticPresetId[]).forEach((k) => {
@@ -881,21 +1103,24 @@ export function createMagneticSystem(): MagneticSystem {
   let currentCernMode: CernMagneticMode = 'oneRing';
   let currentCernTwist = true;
 
-  const getCernGeometry = (m: CernMagneticMode, twist: boolean): THREE.BufferGeometry => {
+  const getCernBundle = (m: CernMagneticMode, twist: boolean): MagneticBundle => {
     const key = m === 'oneRing' ? `${m}_${twist ? 'twist' : 'pure'}` : m;
-    const cached = cachedCernGeos[key];
+    const cached = cachedCernBundles[key];
     if (cached) return cached;
-    const built = buildCernGeometry(m, twist);
-    cachedCernGeos[key] = built;
+    const built = buildCernMagneticBundle(m, twist);
+    cachedCernBundles[key] = built;
     return built;
   };
 
-  const cernFieldLines = new THREE.LineSegments(
-    getCernGeometry(currentCernMode, currentCernTwist),
-    fieldMaterial
-  );
+  const initCernBundle = getCernBundle(currentCernMode, currentCernTwist);
+  const cernDotMaterial = makeDotMaterial(initCernBundle.tex);
+  const cernFieldDots = new THREE.Points(initCernBundle.dotGeo, cernDotMaterial);
+  cernFieldDots.frustumCulled = false;
+
+  const cernFieldLines = new THREE.LineSegments(initCernBundle.lineGeo, lineMaterial);
   cernFieldLines.frustumCulled = false;
-  cernGroup.add(cernFieldLines);
+  cernFieldLines.visible = false;
+  cernGroup.add(cernFieldDots, cernFieldLines);
 
   const syncCernRings = (m: CernMagneticMode, twist: boolean) => {
     (Object.keys(cernRingSubGroups) as CernMagneticMode[]).forEach((k) => {
@@ -906,24 +1131,44 @@ export function createMagneticSystem(): MagneticSystem {
   syncCernRings(currentCernMode, currentCernTwist);
 
   return {
+    fieldDots,
     fieldLines,
     ringGroup,
     cernGroup,
     uniforms,
+    setDotsVisible: (visible: boolean) => {
+      fieldDots.visible = visible;
+      cernFieldDots.visible = visible;
+    },
+    setLinesVisible: (visible: boolean) => {
+      fieldLines.visible = visible;
+      cernFieldLines.visible = visible;
+    },
     setPreset: (preset: MagneticPresetId) => {
       if (preset === currentPreset) return;
       currentPreset = preset;
-      fieldLines.geometry = getGeometryForPreset(preset);
+      const bundle = getBundleForPreset(preset);
+      fieldDots.geometry = bundle.dotGeo;
+      fieldLines.geometry = bundle.lineGeo;
+      globalDotMaterial.uniforms.uCurveTex.value = bundle.tex;
       syncRingVisibility(preset);
     },
     getPreset: () => currentPreset,
+    setFlowMode: (mode: MagneticFlowMode) => {
+      currentFlowMode = mode;
+      uniforms.uFlowMode.value = mode === 'ac' ? 1 : 0;
+    },
+    getFlowMode: () => currentFlowMode,
     setCernActive: (active: boolean) => {
       cernGroup.visible = active;
     },
     setCernMode: (m: CernMagneticMode) => {
       if (m === currentCernMode) return;
       currentCernMode = m;
-      cernFieldLines.geometry = getCernGeometry(m, currentCernTwist);
+      const bundle = getCernBundle(m, currentCernTwist);
+      cernFieldDots.geometry = bundle.dotGeo;
+      cernFieldLines.geometry = bundle.lineGeo;
+      cernDotMaterial.uniforms.uCurveTex.value = bundle.tex;
       syncCernRings(m, currentCernTwist);
     },
     getCernMode: () => currentCernMode,
@@ -931,16 +1176,29 @@ export function createMagneticSystem(): MagneticSystem {
       if (enabled === currentCernTwist) return;
       currentCernTwist = enabled;
       if (currentCernMode === 'oneRing') {
-        cernFieldLines.geometry = getCernGeometry('oneRing', enabled);
+        const bundle = getCernBundle('oneRing', enabled);
+        cernFieldDots.geometry = bundle.dotGeo;
+        cernFieldLines.geometry = bundle.lineGeo;
+        cernDotMaterial.uniforms.uCurveTex.value = bundle.tex;
       }
       syncCernRings(currentCernMode, enabled);
     },
     getCernVortexTwist: () => currentCernTwist,
     getCernNullDistanceKm: () => CERN_NULL_DIST_KM,
     dispose: () => {
-      (Object.values(cachedLineGeos) as THREE.BufferGeometry[]).forEach((g) => g.dispose());
-      Object.values(cachedCernGeos).forEach((g) => g.dispose());
-      fieldMaterial.dispose();
+      (Object.values(cachedBundles) as MagneticBundle[]).forEach((b) => {
+        b.dotGeo.dispose();
+        b.lineGeo.dispose();
+        b.tex.dispose();
+      });
+      Object.values(cachedCernBundles).forEach((b) => {
+        b.dotGeo.dispose();
+        b.lineGeo.dispose();
+        b.tex.dispose();
+      });
+      globalDotMaterial.dispose();
+      cernDotMaterial.dispose();
+      lineMaterial.dispose();
       ringGeometries.forEach((g) => g.dispose());
       ringMaterials.forEach((m) => m.dispose());
     },

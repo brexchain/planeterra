@@ -3,8 +3,10 @@ import { CernLhcCard } from './components/CernLhcCard';
 import { CompassAndLegend } from './components/CompassAndLegend';
 import { ContextMenu } from './components/ContextMenu';
 import { ControlDrawer } from './components/ControlDrawer';
+import { ImpressumModal } from './components/ImpressumModal';
 import { LidarSiteOverlay } from './components/LidarSiteOverlay';
 import { MainInspectionBar } from './components/MainInspectionBar';
+import { MobileNavBar } from './components/MobileNavBar';
 import { NavigatorRig } from './components/NavigatorRig';
 import { SunTravelBar } from './components/SunTravelBar';
 import { EarthEngine } from './engine/EarthEngine';
@@ -16,6 +18,7 @@ const INITIAL_SNAPSHOT: EngineSnapshot = {
   errorText: null,
   mode: 'terrain',
   magneticPreset: 'twoRing',
+  magneticFlowMode: 'dc',
   magnetismEnabled: true,
   cernActive: false,
   cernMode: 'oneRing',
@@ -23,6 +26,8 @@ const INITIAL_SNAPSHOT: EngineSnapshot = {
   cernNullKm: 1920,
   globeMode: false,
   flipped: false,
+  flipDeg: 0,
+  flipAxis: 'x',
   eyeView: false,
   ride: null,
   speedValue: '1',
@@ -111,15 +116,74 @@ export default function App() {
   const engineRef = useRef<EarthEngine | null>(null);
 
   const [snap, setSnap] = useState<EngineSnapshot>(INITIAL_SNAPSHOT);
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [mainBarVisible, setMainBarVisible] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [navRigOpen, setNavRigOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
   const [navRigMinimized, setNavRigMinimized] = useState(false);
-  const [sunBarVisible, setSunBarVisible] = useState(true);
+  const [sunBarVisible, setSunBarVisible] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
   const [sunBarMinimized, setSunBarMinimized] = useState(false);
+  const [mobileBarVisible, setMobileBarVisible] = useState(true);
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(INITIAL_CONTEXT_MENU);
   const [cupSun, setCupSun] = useState({ az: 180, alt: 30 });
+  const [impressumOpen, setImpressumOpen] = useState(false);
+
+  const isCompactViewport = () =>
+    typeof window !== 'undefined' && window.innerWidth < 768;
 
   const toggleDrawer = useCallback(() => {
-    setDrawerOpen((prev) => !prev);
+    setDrawerOpen((prev) => {
+      const next = !prev;
+      if (next && isCompactViewport()) {
+        setNavRigOpen(false);
+        setSunBarVisible(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleMainBar = useCallback(() => {
+    setMainBarVisible((prev) => !prev);
+  }, []);
+
+  const toggleNavRig = useCallback(() => {
+    setNavRigOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        engineRef.current?.setLayer('navRig', true);
+        if (isCompactViewport()) {
+          setDrawerOpen(false);
+          setSunBarVisible(false);
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleSunBar = useCallback(() => {
+    setSunBarVisible((prev) => {
+      const next = !prev;
+      if (next && isCompactViewport()) {
+        setDrawerOpen(false);
+        setNavRigOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const enterZenMode = useCallback(() => {
+    setDrawerOpen(false);
+    setMainBarVisible(false);
+    setNavRigOpen(false);
+    setSunBarVisible(false);
+    setMobileBarVisible(false);
   }, []);
 
   useEffect(() => {
@@ -179,25 +243,33 @@ export default function App() {
         onSetMode={(m) => engineRef.current?.setMode(m)}
         onSetMagnetismEnabled={(en) => engineRef.current?.setMagnetismEnabled(en)}
         onSetMagneticPreset={(p) => engineRef.current?.setMagneticPreset(p)}
+        onSetMagneticFlowMode={(fm) => engineRef.current?.setMagneticFlowMode(fm)}
         onSetCernActive={(en) => engineRef.current?.setCernActive(en)}
         onSetCernMode={(m) => engineRef.current?.setCernMode(m)}
         onSetExaggeration={(v) => engineRef.current?.setExaggeration(v)}
         onSetBandStep={(v) => engineRef.current?.setBandStep(v)}
         onSetAgl={(v) => engineRef.current?.setAgl(v)}
         onSetMeshDetail={(d) => engineRef.current?.setMeshDetail(d)}
-        onSetLayer={(k: keyof LayerToggles, val) => engineRef.current?.setLayer(k, val)}
+        onSetLayer={(k: keyof LayerToggles, val) => {
+          engineRef.current?.setLayer(k, val);
+          if (k === 'navRig') setNavRigOpen(Boolean(val));
+        }}
         onToggleFlip={() => engineRef.current?.toggleFlip()}
         onToggleGlobe={() => engineRef.current?.toggleGlobe()}
         onGlobeBodyView={(w) => engineRef.current?.setGlobeBodyView(w)}
         onCameraPresetView={(v) => engineRef.current?.setCameraPresetView(v)}
         onToggleEyeView={() => engineRef.current?.toggleEyeView()}
         onReversePolarity={() => engineRef.current?.reversePolarity()}
+        onOpenImpressum={() => setImpressumOpen(true)}
       />
 
       {/* Main-Window Inspection Mode Tabs, Projection/Camera, Go-To Selector, NPC Location & Ruler */}
       <MainInspectionBar
         snap={snap}
+        visible={mainBarVisible}
         drawerOpen={drawerOpen}
+        onShow={() => setMainBarVisible(true)}
+        onHide={() => setMainBarVisible(false)}
         onSetMode={(m) => engineRef.current?.setMode(m)}
         onSelectPlace={(id) => engineRef.current?.goToPlace(id)}
         onToggleFlip={() => engineRef.current?.toggleFlip()}
@@ -217,7 +289,7 @@ export default function App() {
           obsLon={snap.obsLon}
           eyeView={snap.eyeView}
           globeMode={snap.globeMode}
-          navRigVisible={snap.layers.navRig}
+          navRigVisible={snap.layers.navRig && navRigOpen}
           onSelectSite={(id) => engineRef.current?.goToPlace(id)}
           onToggleEyeView={() => engineRef.current?.toggleEyeView()}
         />
@@ -227,34 +299,45 @@ export default function App() {
       {snap.cernActive && snap.mode !== 'lidarXray' && (
         <CernLhcCard
           cernMode={snap.cernMode}
+          magneticFlowMode={snap.magneticFlowMode}
           polarityDir={snap.polarityDir}
           cernVortexTwist={snap.cernVortexTwist}
           cernNullKm={snap.cernNullKm}
-          navRigVisible={snap.layers.navRig}
+          navRigVisible={snap.layers.navRig && navRigOpen}
           onSetCernMode={(m) => engineRef.current?.setCernMode(m)}
+          onSetMagneticFlowMode={(fm) => engineRef.current?.setMagneticFlowMode(fm)}
           onToggleVortexTwist={(en) => engineRef.current?.setCernVortexTwist(en)}
           onReversePolarity={() => engineRef.current?.reversePolarity()}
           onHideCern={() => engineRef.current?.setCernActive(false)}
         />
       )}
 
-      {/* Collapsible Multi-Fold Compass Navigator Rig (Exaggeration/Eye Height, Zoom, Flip Disk, Disk Rotation, WASD Pad, Sun Bar Toggle) */}
+      {/* Collapsible Multi-Fold Compass Navigator Rig (Exaggeration/Eye Height, Zoom, 360° Flip Disk, Disk Rotation, WASD Pad, Sun Bar Toggle) */}
       <NavigatorRig
-        visible={snap.layers.navRig}
+        visible={snap.layers.navRig && navRigOpen}
         minimized={navRigMinimized}
         sunBarVisible={sunBarVisible}
         exaggeration={snap.exaggeration}
         agl={snap.agl}
         flipped={snap.flipped}
+        flipDeg={snap.flipDeg}
+        flipAxis={snap.flipAxis}
         globeMode={snap.globeMode}
         camDist={snap.camDist}
         camRotDeg={snap.camRotDeg}
         eyeView={snap.eyeView}
+        onHidePanel={() => setNavRigOpen(false)}
+        onShowPanel={() => {
+          engineRef.current?.setLayer('navRig', true);
+          setNavRigOpen(true);
+        }}
         onToggleMinimize={() => setNavRigMinimized((p) => !p)}
-        onToggleSunBar={() => setSunBarVisible((p) => !p)}
+        onToggleSunBar={toggleSunBar}
         onSetExaggeration={(v) => engineRef.current?.setExaggeration(v)}
         onSetAgl={(v) => engineRef.current?.setAgl(v)}
-        onToggleFlip={() => engineRef.current?.toggleFlip()}
+        onSetDiskFlipDeg={(deg) => engineRef.current?.setDiskFlipDeg(deg)}
+        onFlipStep={(delta) => engineRef.current?.flipByDeg(delta)}
+        onSetFlipAxis={(axis) => engineRef.current?.setFlipAxis(axis)}
         onSetZoomDistance={(d) => engineRef.current?.setCameraZoomDistance(d)}
         onZoomStep={(f) => engineRef.current?.zoomByFactor(f)}
         onSetDiskRotationDeg={(deg) => engineRef.current?.setDiskRotationDeg(deg)}
@@ -269,6 +352,7 @@ export default function App() {
         visible={sunBarVisible}
         minimized={sunBarMinimized}
         onToggleMinimize={() => setSunBarMinimized((p) => !p)}
+        onShow={() => setSunBarVisible(true)}
         onHide={() => setSunBarVisible(false)}
         onStartRide={(m) => engineRef.current?.startRide(m)}
         onStopRide={() => engineRef.current?.stopRide()}
@@ -317,8 +401,27 @@ export default function App() {
         onToggleFlip={() => engineRef.current?.toggleFlip()}
         onToggleGlobe={() => engineRef.current?.toggleGlobe()}
         onToggleDrawer={toggleDrawer}
-        onToggleSunBar={() => setSunBarVisible((p) => !p)}
+        onToggleSunBar={toggleSunBar}
       />
+
+      {/* Mobile Bottom Dock & Fullscreen Recall Pill */}
+      <MobileNavBar
+        visible={mobileBarVisible}
+        drawerOpen={drawerOpen}
+        mainBarVisible={mainBarVisible}
+        navRigOpen={snap.layers.navRig && navRigOpen}
+        sunBarVisible={sunBarVisible}
+        onToggleDrawer={toggleDrawer}
+        onToggleMainBar={toggleMainBar}
+        onToggleNavRig={toggleNavRig}
+        onToggleSunBar={toggleSunBar}
+        onOpenImpressum={() => setImpressumOpen(true)}
+        onZenMode={enterZenMode}
+        onRestoreMobileBar={() => setMobileBarVisible(true)}
+      />
+
+      {/* Impressum, Data Sources & Credentials Modal */}
+      <ImpressumModal open={impressumOpen} onClose={() => setImpressumOpen(false)} />
     </div>
   );
 }

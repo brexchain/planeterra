@@ -34,6 +34,10 @@ export type TerrainMode =
 
 export type MagneticPresetId = 'twoRing' | 'equatorRing' | 'fourPoleDielectric';
 
+export type MagneticFlowMode = 'dc' | 'ac';
+
+export type FlipAxis = 'x' | 'z';
+
 export type CernMagneticMode = 'oneRing' | 'twoNested' | 'fourPole';
 
 export type RideSpeedMode = 'real' | 'day' | 'ana' | null;
@@ -97,6 +101,7 @@ export interface LayerToggles {
   lidarLabels: boolean;
   geoLabels: boolean;
   magLines: boolean;
+  magDots: boolean;
   magRings: boolean;
   seasonalSnow: boolean;
   sunTrack: boolean;
@@ -114,6 +119,7 @@ export interface EngineSnapshot {
   errorText: string | null;
   mode: TerrainMode;
   magneticPreset: MagneticPresetId;
+  magneticFlowMode: MagneticFlowMode;
   magnetismEnabled: boolean;
   cernActive: boolean;
   cernMode: CernMagneticMode;
@@ -121,6 +127,8 @@ export interface EngineSnapshot {
   cernNullKm: number;
   globeMode: boolean;
   flipped: boolean;
+  flipDeg: number;
+  flipAxis: FlipAxis;
   eyeView: boolean;
   ride: RideSpeedMode;
   speedValue: string;

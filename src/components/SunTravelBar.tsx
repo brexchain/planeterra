@@ -13,6 +13,7 @@ import {
   Square,
   Sun,
 } from 'lucide-react';
+import { useSwipeAway } from '../hooks/useSwipeAway';
 import { EngineSnapshot, RideSpeedMode } from '../types/earth';
 
 export type CelestialMotionKind =
@@ -27,6 +28,7 @@ interface SunTravelBarProps {
   visible: boolean;
   minimized: boolean;
   onToggleMinimize: () => void;
+  onShow: () => void;
   onHide: () => void;
   onStartRide: (mode: Exclude<RideSpeedMode, null>) => void;
   onStopRide: () => void;
@@ -46,6 +48,7 @@ export const SunTravelBar: React.FC<SunTravelBarProps> = ({
   visible,
   minimized,
   onToggleMinimize,
+  onShow,
   onHide,
   onStartRide,
   onStopRide,
@@ -59,7 +62,35 @@ export const SunTravelBar: React.FC<SunTravelBarProps> = ({
   onDayOfYear,
   onSeason,
 }) => {
-  if (!visible) return null;
+  const { swipeProps, swipeStyle } = useSwipeAway({
+    direction: 'eitherX',
+    onDismiss: onHide,
+    threshold: 56,
+    disabled: !visible,
+  });
+
+  if (!visible) {
+    return (
+      <div
+        className="hidden md:flex fixed bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-auto"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          title="Show Sun Travel & Timeline Bar"
+          onClick={(e) => {
+            onShow();
+            (e.currentTarget as HTMLElement).blur();
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0a1120]/80 backdrop-blur-sm border border-amber-400/35 rounded-full text-[11px] font-semibold text-amber-200 hover:border-amber-300 shadow-xl cursor-pointer"
+        >
+          <Sun className="w-3.5 h-3.5 text-amber-300" />
+          <span>Sun Travel</span>
+          <ChevronUp className="w-3.5 h-3.5 text-amber-300" />
+        </button>
+      </div>
+    );
+  }
 
   const dt = new Date(snap.simTimeMs);
   const dateIso = dt.toISOString().slice(0, 10);
@@ -73,8 +104,13 @@ export const SunTravelBar: React.FC<SunTravelBarProps> = ({
 
   return (
     <div
-      className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(1020px,calc(100vw-24px))] bg-[#0a1120]/70 border border-slate-400/20 rounded-xl px-3.5 py-2 shadow-2xl pointer-events-auto"
-      onPointerDown={(e) => e.stopPropagation()}
+      style={swipeStyle}
+      {...swipeProps}
+      className="fixed bottom-[66px] md:bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(1020px,calc(100vw-16px))] md:w-[min(1020px,calc(100vw-24px))] max-h-[45vh] overflow-y-auto drawer-scroll bg-[#0a1120]/80 backdrop-blur-sm border border-slate-400/20 rounded-xl px-3 sm:px-3.5 py-2 shadow-2xl pointer-events-auto touch-pan-y"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        swipeProps.onPointerDown(e);
+      }}
     >
       {/* Row 1: Sun Ride + Cusp 2nd Sun + Speeds + UTC telemetry */}
       <div className="flex flex-wrap items-center justify-between gap-2">

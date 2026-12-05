@@ -7,12 +7,15 @@ import {
   Eclipse,
   Eye,
   Globe2,
+  Info,
   Magnet,
   MapPin,
   Moon,
   RefreshCw,
+  SlidersHorizontal,
   Sun,
 } from 'lucide-react';
+import { useSwipeAway } from '../hooks/useSwipeAway';
 import { ECLIPSES } from '../data/eclipses';
 import { LIDAR_ARCHAEOLOGY_SITES } from '../data/lidarSites';
 import { CITIES_BY_CONTINENT, PEAKS, PRESETS, TRENCHES } from '../data/places';
@@ -21,6 +24,7 @@ import {
   EclipseEntry,
   EngineSnapshot,
   LayerToggles,
+  MagneticFlowMode,
   MagneticPresetId,
   TerrainMode,
 } from '../types/earth';
@@ -37,6 +41,7 @@ interface ControlDrawerProps {
   onSetMode: (mode: TerrainMode) => void;
   onSetMagnetismEnabled: (enabled: boolean) => void;
   onSetMagneticPreset: (preset: MagneticPresetId) => void;
+  onSetMagneticFlowMode: (mode: MagneticFlowMode) => void;
   onSetCernActive: (active: boolean) => void;
   onSetCernMode: (mode: CernMagneticMode) => void;
   onSetExaggeration: (v: number) => void;
@@ -50,6 +55,7 @@ interface ControlDrawerProps {
   onCameraPresetView: (v: 'top' | 'tilt' | 'edge') => void;
   onToggleEyeView: () => void;
   onReversePolarity: () => void;
+  onOpenImpressum: () => void;
 }
 
 export const ControlDrawer: React.FC<ControlDrawerProps> = ({
@@ -63,6 +69,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   onSetMode,
   onSetMagnetismEnabled,
   onSetMagneticPreset,
+  onSetMagneticFlowMode,
   onSetCernActive,
   onSetCernMode,
   onSetExaggeration,
@@ -76,6 +83,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   onCameraPresetView,
   onToggleEyeView,
   onReversePolarity,
+  onOpenImpressum,
 }) => {
   const [activeTab, setActiveTab] = useState<'explore' | 'eclipses' | 'lunar'>('explore');
   const [presetTab, setPresetTab] = useState<'scenic' | 'antarctica' | 'phenomena' | 'eclipse'>('scenic');
@@ -86,30 +94,44 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
     (e.currentTarget as HTMLElement).blur();
   };
 
+  const { swipeProps, swipeStyle } = useSwipeAway({
+    direction: 'left',
+    onDismiss: onToggleOpen,
+    threshold: 56,
+    disabled: !open,
+  });
+
   if (!open) {
     return (
       <div
-        className="fixed top-3 left-3 z-20 flex items-center gap-2 pointer-events-auto"
+        className="fixed top-[140px] left-0 z-20 hidden md:flex flex-col items-start gap-1.5 pointer-events-auto"
         onPointerDown={(e) => e.stopPropagation()}
       >
         <button
           type="button"
+          title="Open Controls Menu (H)"
           onClick={(e) => {
             onToggleOpen();
             blurOnDone(e);
           }}
-          className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#0a1120]/72 text-slate-100 border border-slate-400/25 rounded-lg text-xs font-semibold hover:border-amber-400/60 shadow-lg cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 pl-2 pr-2.5 py-2 bg-[#0a1120]/80 text-slate-100 border border-l-0 border-amber-400/40 rounded-r-xl text-xs font-semibold hover:border-amber-300 shadow-xl cursor-pointer whitespace-nowrap"
         >
-          <ChevronRight className="w-4 h-4 text-amber-300" />
-          <span>Controls (H)</span>
+          <SlidersHorizontal className="w-3.5 h-3.5 text-amber-300" />
+          <span>Controls</span>
+          <ChevronRight className="w-3.5 h-3.5 text-amber-300" />
         </button>
-        <div className="hidden sm:flex items-center gap-2 px-3 py-2 bg-[#0a1120]/68 border border-slate-400/15 rounded-lg text-xs text-slate-300">
-          <span className="font-medium text-slate-100">{snap.activePresetLabel}</span>
-          <span aria-hidden="true" className="text-slate-500">·</span>
-          <span className="font-mono-tabular text-amber-300">
-            {snap.obsLat.toFixed(1)}°, {snap.obsLon.toFixed(1)}°
-          </span>
-        </div>
+        <button
+          type="button"
+          title="Impressum, Data Sources & Credentials"
+          onClick={(e) => {
+            onOpenImpressum();
+            blurOnDone(e);
+          }}
+          className="inline-flex items-center gap-1.5 pl-2 pr-2.5 py-1.5 bg-[#0a1120]/78 text-slate-200 border border-l-0 border-slate-400/25 rounded-r-xl text-[11px] font-medium hover:border-sky-400/60 shadow-lg cursor-pointer whitespace-nowrap"
+        >
+          <Info className="w-3.5 h-3.5 text-sky-300" />
+          <span>Impressum</span>
+        </button>
       </div>
     );
   }
@@ -138,29 +160,50 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
 
   return (
     <aside
-      className="fixed top-3 left-3 z-20 w-[306px] max-h-[calc(100vh-148px)] flex flex-col bg-[#0a1120]/70 border border-slate-400/20 rounded-xl shadow-2xl pointer-events-auto"
-      onPointerDown={(e) => e.stopPropagation()}
+      style={swipeStyle}
+      {...swipeProps}
+      className="fixed top-3 left-2 sm:left-3 z-20 w-[min(306px,calc(100vw-16px))] max-h-[calc(100vh-195px)] md:max-h-[calc(100vh-148px)] flex flex-col bg-[#0a1120]/80 backdrop-blur-sm border border-slate-400/20 rounded-xl shadow-2xl pointer-events-auto touch-pan-y"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        swipeProps.onPointerDown(e);
+      }}
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-400/15 shrink-0">
+      <div
+        data-swipe-handle
+        className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-400/15 shrink-0 cursor-grab active:cursor-grabbing"
+      >
         <div className="min-w-0">
           <h1 className="text-sm font-bold text-slate-100 truncate">Earth Disk Observatory</h1>
           <div className="text-[11px] text-slate-400 truncate">
             North pole center · Right-click map for tools
           </div>
         </div>
-        <button
-          type="button"
-          title="Minimize menu (H)"
-          onClick={(e) => {
-            onToggleOpen();
-            blurOnDone(e);
-          }}
-          className="inline-flex items-center gap-1 px-2 py-1 text-xs text-slate-300 bg-slate-800/70 border border-slate-600/40 rounded-md hover:border-slate-400 shrink-0 cursor-pointer"
-        >
-          <ChevronLeft className="w-3.5 h-3.5" />
-          Hide
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            title="Impressum, Data Sources & Credentials"
+            onClick={(e) => {
+              onOpenImpressum();
+              blurOnDone(e);
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-sky-200 bg-slate-800/70 border border-slate-600/40 rounded-md hover:border-sky-400/70 cursor-pointer"
+          >
+            <Info className="w-3.5 h-3.5 text-sky-300" />
+          </button>
+          <button
+            type="button"
+            title="Minimize menu (H)"
+            onClick={(e) => {
+              onToggleOpen();
+              blurOnDone(e);
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-slate-300 bg-slate-800/70 border border-slate-600/40 rounded-md hover:border-slate-400 cursor-pointer"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            Hide
+          </button>
+        </div>
       </div>
 
       {/* Primary Menu Tabs: Explore | 100% Eclipses | Lunar Phases */}
@@ -730,10 +773,11 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             </label>
             <select
               id="place-select"
-              defaultValue=""
+              value=""
               onChange={(e) => {
                 if (e.target.value) {
                   onSelectPlace(e.target.value);
+                  e.currentTarget.value = '';
                 }
                 e.currentTarget.blur();
               }}
@@ -935,6 +979,32 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
               </button>
             </div>
 
+            {/* Magnetic Flow Mode: DC Toroidal Stream vs AC Up/Down Oscillation */}
+            <div className="grid grid-cols-2 gap-1">
+              {(
+                [
+                  ['dc', 'DC Torus Flow'],
+                  ['ac', 'AC Up / Down'],
+                ] as const
+              ).map(([fm, lbl]) => (
+                <button
+                  key={fm}
+                  type="button"
+                  onClick={(e) => {
+                    onSetMagneticFlowMode(fm);
+                    blurOnDone(e);
+                  }}
+                  className={`py-1 px-1.5 rounded border text-[10.5px] font-medium cursor-pointer transition-colors ${
+                    snap.magneticFlowMode === fm
+                      ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                      : 'bg-slate-800/70 border-slate-600/40 text-slate-300 hover:border-slate-400'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
             {/* Magnetic Field Presets */}
             <div className="space-y-1">
               <div className="text-[10.5px] text-slate-400">Field Geometry Configuration</div>
@@ -1027,7 +1097,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                   ['sunMoon', 'Sun & moon'],
                   ['seasonalSnow', 'Seasonal snow'],
                   ['sunTrack', 'Sun year track'],
-                  ['magLines', 'Magnetic lines'],
+                  ['magLines', 'Magnetic dots'],
                   ['magRings', 'Ring magnets'],
                   ['cityLabels', 'City labels'],
                   ['lidarLabels', 'LiDAR sites'],
@@ -1074,6 +1144,17 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             <div className="text-slate-400 font-sans pt-1">
               WASD / Arrows pan · Q/E rotate · R/F zoom · Shift fast · Right-click map for ruler & toggles
             </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                onOpenImpressum();
+                blurOnDone(e);
+              }}
+              className="w-full mt-2 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md bg-slate-800/80 border border-slate-600/50 text-sky-200 hover:border-sky-400/70 font-sans font-medium cursor-pointer"
+            >
+              <Info className="w-3.5 h-3.5 text-sky-300" />
+              Impressum, Data Sources &amp; Credentials
+            </button>
           </section>
         </div>
       )}

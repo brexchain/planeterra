@@ -1,7 +1,9 @@
 import React from 'react';
 import {
   CalendarClock,
+  ChevronDown,
   Eye,
+  EyeOff,
   Globe2,
   MapPin,
   Mountain,
@@ -9,12 +11,16 @@ import {
 } from 'lucide-react';
 import { LIDAR_ARCHAEOLOGY_SITES } from '../data/lidarSites';
 import { CITIES_BY_CONTINENT, PEAKS, TRENCHES } from '../data/places';
+import { useSwipeAway } from '../hooks/useSwipeAway';
 import { EngineSnapshot, TerrainMode } from '../types/earth';
 import { RulerHud } from './RulerHud';
 
 interface MainInspectionBarProps {
   snap: EngineSnapshot;
+  visible: boolean;
   drawerOpen: boolean;
+  onShow: () => void;
+  onHide: () => void;
   onSetMode: (mode: TerrainMode) => void;
   onSelectPlace: (placeId: string) => void;
   onToggleFlip: () => void;
@@ -39,7 +45,10 @@ const INSPECTION_MODES: Array<{ id: TerrainMode; label: string }> = [
 
 export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
   snap,
+  visible,
   drawerOpen,
+  onShow,
+  onHide,
   onSetMode,
   onSelectPlace,
   onToggleFlip,
@@ -61,21 +70,73 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
     (e.currentTarget as HTMLElement).blur();
   };
 
+  const { swipeProps, swipeStyle } = useSwipeAway({
+    direction: 'eitherX',
+    onDismiss: onHide,
+    threshold: 56,
+    disabled: !visible,
+  });
+
+  if (!visible) {
+    return (
+      <div
+        className={`fixed top-2.5 z-20 flex flex-col items-center gap-1.5 pointer-events-none transition-[left] duration-200 ${
+          drawerOpen ? 'left-[324px] right-[118px]' : 'left-1/2 -translate-x-1/2'
+        }`}
+      >
+        <button
+          type="button"
+          title="Restore Main Inspection Bar"
+          onClick={(e) => {
+            onShow();
+            blurOnDone(e);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="inline-flex items-center gap-2 px-3 py-1 bg-[#0a1120]/78 backdrop-blur-sm border border-slate-400/25 rounded-full text-[11px] text-slate-200 hover:border-sky-400/60 shadow-lg pointer-events-auto cursor-pointer whitespace-nowrap"
+        >
+          <MapPin className="w-3 h-3 text-amber-300 shrink-0" />
+          <span className="font-semibold text-amber-200 max-w-[130px] truncate">
+            {snap.obsLocationLabel}
+          </span>
+          <span aria-hidden="true" className="text-slate-600">·</span>
+          <span className="font-mono-tabular text-sky-200">
+            {totalAltRounded.toLocaleString('en-US')} m
+          </span>
+          <ChevronDown className="w-3.5 h-3.5 text-sky-300" />
+        </button>
+        <RulerHud
+          ruler={snap.ruler}
+          onUndo={onUndoRuler}
+          onFinishPlacing={onFinishRulerPlacing}
+          onClear={onClearRuler}
+        />
+      </div>
+    );
+  }
+
   return (
     <div
-      className={`fixed top-3 z-20 flex flex-col items-center gap-1.5 pointer-events-none transition-[left] duration-200 ${
+      className={`fixed top-2.5 sm:top-3 z-20 flex flex-col items-center gap-1.5 pointer-events-none transition-[left] duration-200 ${
         drawerOpen
-          ? 'left-[324px] right-[118px] hidden md:flex'
-          : 'left-4 right-[118px] flex'
+          ? 'left-2 right-2 md:left-[324px] md:right-[118px]'
+          : 'left-2 right-[108px] sm:left-4 sm:right-[118px]'
       }`}
     >
-      {/* Main-window Inspection Mode Tabs, Projection/Camera & Go-To Place + NPC Location, Elevation & Time */}
+      {/* Main-window Inspection Mode Tabs, Projection/Camera & Go To Place + NPC Location, Elevation & Time */}
       <div
-        className="w-fit max-w-full bg-[#0a1120]/70 border border-slate-400/20 rounded-xl px-3 py-1.5 shadow-xl pointer-events-auto flex flex-col items-center gap-1.5"
-        onPointerDown={(e) => e.stopPropagation()}
+        style={swipeStyle}
+        {...swipeProps}
+        className="w-fit max-w-full bg-[#0a1120]/80 backdrop-blur-sm border border-slate-400/20 rounded-xl px-2.5 sm:px-3 py-1.5 shadow-xl pointer-events-auto flex flex-col items-center gap-1.5 touch-pan-y"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          swipeProps.onPointerDown(e);
+        }}
       >
-        {/* Row 1: NPC Location, Coordinates, Elevation, Date & Time */}
-        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-200">
+        {/* Row 1: NPC Location, Coordinates, Elevation, Date & Time + Hide */}
+        <div
+          data-swipe-handle
+          className="flex flex-wrap items-center justify-center gap-x-2 sm:gap-x-2.5 gap-y-0.5 text-[11px] text-slate-200 w-full cursor-grab active:cursor-grabbing"
+        >
           <span className="inline-flex items-center gap-1 font-semibold text-amber-300 whitespace-nowrap">
             <MapPin className="w-3 h-3 shrink-0" />
             <span>{snap.obsLocationLabel}</span>
@@ -103,6 +164,18 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
               {datePart} · {timePart}
             </span>
           </span>
+          <button
+            type="button"
+            title="Hide top bar (or swipe left/right)"
+            onClick={(e) => {
+              onHide();
+              blurOnDone(e);
+            }}
+            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-600/50 text-[10px] text-slate-300 hover:text-white hover:border-rose-400 cursor-pointer ml-0.5"
+          >
+            <EyeOff className="w-3 h-3" />
+            <span className="hidden sm:inline">Hide</span>
+          </button>
         </div>
 
         {/* Row 2: 1-Click Inspection Mode Tabs */}
@@ -242,10 +315,11 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
           </label>
           <select
             id="main-place-select"
-            defaultValue=""
+            value=""
             onChange={(e) => {
               if (e.target.value) {
                 onSelectPlace(e.target.value);
+                e.currentTarget.value = '';
               }
               e.currentTarget.blur();
             }}

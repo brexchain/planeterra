@@ -5,6 +5,8 @@ import {
   ArrowRight,
   ArrowUp,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Compass,
   Minus,
@@ -16,6 +18,8 @@ import {
   Sun,
   ZoomIn,
 } from 'lucide-react';
+import { useSwipeAway } from '../hooks/useSwipeAway';
+import { FlipAxis } from '../types/earth';
 
 interface NavigatorRigProps {
   visible: boolean;
@@ -24,15 +28,21 @@ interface NavigatorRigProps {
   exaggeration: number;
   agl: number;
   flipped: boolean;
+  flipDeg: number;
+  flipAxis: FlipAxis;
   globeMode: boolean;
   camDist: number;
   camRotDeg: number;
   eyeView: boolean;
+  onHidePanel: () => void;
+  onShowPanel: () => void;
   onToggleMinimize: () => void;
   onToggleSunBar: () => void;
   onSetExaggeration: (v: number) => void;
   onSetAgl: (v: number) => void;
-  onToggleFlip: () => void;
+  onSetDiskFlipDeg: (deg: number) => void;
+  onFlipStep: (deltaDeg: number) => void;
+  onSetFlipAxis: (axis: FlipAxis) => void;
   onSetZoomDistance: (dist: number) => void;
   onZoomStep: (factor: number) => void;
   onSetDiskRotationDeg: (deg: number) => void;
@@ -52,15 +62,21 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
   exaggeration,
   agl,
   flipped,
+  flipDeg,
+  flipAxis,
   globeMode,
   camDist,
   camRotDeg,
   eyeView,
+  onHidePanel,
+  onShowPanel,
   onToggleMinimize,
   onToggleSunBar,
   onSetExaggeration,
   onSetAgl,
-  onToggleFlip,
+  onSetDiskFlipDeg,
+  onFlipStep,
+  onSetFlipAxis,
   onSetZoomDistance,
   onZoomStep,
   onSetDiskRotationDeg,
@@ -70,6 +86,13 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
 }) => {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [fastShift, setFastShift] = useState(false);
+
+  const { swipeProps, swipeStyle } = useSwipeAway({
+    direction: 'right',
+    onDismiss: onHidePanel,
+    threshold: 52,
+    disabled: !visible,
+  });
 
   // Release any held virtual keys if hidden or minimized
   useEffect(() => {
@@ -85,7 +108,24 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
     }
   }, [visible, minimized, activeKey, fastShift, onVirtualKey]);
 
-  if (!visible) return null;
+  if (!visible) {
+    return (
+      <button
+        type="button"
+        title="Show Navigator Rig"
+        onClick={(e) => {
+          onShowPanel();
+          (e.currentTarget as HTMLElement).blur();
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+        className="fixed top-[140px] right-0 z-20 inline-flex items-center gap-1 pl-2 pr-1.5 py-2 bg-[#0a1120]/80 border border-r-0 border-sky-400/40 rounded-l-xl text-[11px] font-semibold text-sky-200 hover:border-sky-300 shadow-xl pointer-events-auto cursor-pointer"
+      >
+        <ChevronLeft className="w-3.5 h-3.5 text-sky-300" />
+        <Compass className="w-3.5 h-3.5 text-sky-300" />
+        <span className="hidden sm:inline">Nav</span>
+      </button>
+    );
+  }
 
   const clampedDist = Math.max(MIN_DIST, Math.min(MAX_DIST, camDist || MIN_DIST));
   const sliderVal = Math.round((Math.log(clampedDist / MIN_DIST) / LOG_SPAN) * 1000);
@@ -111,19 +151,36 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
 
   const approxKm = eyeView ? `${Math.round(camDist * 20)} m eye` : `~${Math.round(camDist * 20).toLocaleString('en-US')} km`;
 
+  const normFlipDeg = ((flipDeg % 360) + 360) % 360;
+  const flipFaceLabel = globeMode
+    ? 'Globe lock'
+    : normFlipDeg > 90 && normFlipDeg < 270
+      ? 'Underside'
+      : normFlipDeg === 90 || normFlipDeg === 270
+        ? 'Edge-on'
+        : 'Top Face';
+
   return (
     <section
       aria-label="Compass Navigator Controls"
-      className="fixed top-[134px] right-4 z-20 w-[236px] max-h-[calc(100vh-160px)] overflow-y-auto drawer-scroll bg-[#0a1120]/70 border border-slate-400/25 rounded-xl shadow-2xl pointer-events-auto text-xs text-slate-200"
-      onPointerDown={(e) => e.stopPropagation()}
+      style={swipeStyle}
+      {...swipeProps}
+      className="fixed top-[128px] right-2 sm:right-4 z-20 w-[min(238px,calc(100vw-20px))] max-h-[calc(100vh-205px)] md:max-h-[calc(100vh-160px)] overflow-y-auto drawer-scroll bg-[#0a1120]/78 backdrop-blur-sm border border-slate-400/25 rounded-xl shadow-2xl pointer-events-auto text-xs text-slate-200 touch-pan-y"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        swipeProps.onPointerDown(e);
+      }}
     >
-      {/* Header / Minimize Bar */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-900/50 border-b border-slate-700/60">
+      {/* Header / Minimize + Swipe-away Bar */}
+      <div
+        data-swipe-handle
+        className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-900/55 border-b border-slate-700/60 cursor-grab active:cursor-grabbing"
+      >
         <div className="inline-flex items-center gap-1.5 font-semibold text-slate-100 text-[11.5px]">
           <Compass className="w-3.5 h-3.5 text-sky-400" />
           <span>Navigator</span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           {minimized && (
             <span className="font-mono-tabular text-[10px] text-amber-300">{camRotDeg}°</span>
           )}
@@ -147,6 +204,17 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
                 Min
               </>
             )}
+          </button>
+          <button
+            type="button"
+            title="Slide Navigator off to the side (or swipe right)"
+            onClick={(e) => {
+              onHidePanel();
+              (e.currentTarget as HTMLElement).blur();
+            }}
+            className="inline-flex items-center px-1 py-0.5 rounded bg-slate-800 border border-slate-600/50 text-[10.5px] text-slate-300 hover:text-white hover:border-sky-400 cursor-pointer"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
@@ -240,49 +308,118 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
             </div>
           </div>
 
-          {/* Fold 3 (Below Zoom): Flip Disk Motion */}
+          {/* Fold 3 (Below Zoom): Flip Disk 360° Horizontal / Vertical-Screen Axis Slider */}
           <div className="px-3 py-2 space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
               <span className="inline-flex items-center gap-1 font-medium text-slate-200">
                 <RefreshCw className="w-3 h-3 text-indigo-300" />
-                Flip Disk
+                Flip Plate
               </span>
-              <span className="font-mono-tabular text-[10px] text-slate-400">
-                {globeMode ? 'Globe lock' : flipped ? 'Underside' : 'Top Face'}
+              <span className="font-mono-tabular text-[10.5px] text-indigo-300">
+                {globeMode ? 'Globe lock' : `${normFlipDeg}° · ${flipFaceLabel}`}
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-1">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 disabled={globeMode}
-                title={globeMode ? 'Switch to Flat Disk to flip' : 'Show top terrain side'}
+                title="Flip −45°"
                 onClick={(e) => {
-                  if (flipped) onToggleFlip();
+                  onFlipStep(-45);
                   (e.currentTarget as HTMLElement).blur();
                 }}
-                className={`py-1 px-1.5 rounded border text-[10.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                className="p-1 rounded bg-slate-800/85 border border-slate-600/50 text-slate-200 hover:border-indigo-400 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+              <input
+                type="range"
+                aria-label="Flip plate 360 degrees"
+                disabled={globeMode}
+                min={0}
+                max={360}
+                value={normFlipDeg}
+                onChange={(e) => onSetDiskFlipDeg(Number(e.target.value))}
+                onPointerUp={(e) => (e.currentTarget as HTMLElement).blur()}
+                className="w-full accent-indigo-400 h-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              />
+              <button
+                type="button"
+                disabled={globeMode}
+                title="Flip +45°"
+                onClick={(e) => {
+                  onFlipStep(45);
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className="p-1 rounded bg-slate-800/85 border border-slate-600/50 text-slate-200 hover:border-indigo-400 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <RotateCw className="w-3 h-3" />
+              </button>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              <button
+                type="button"
+                disabled={globeMode}
+                title={globeMode ? 'Switch to Flat Disk to flip' : 'Set to 0° (Top Face)'}
+                onClick={(e) => {
+                  onSetDiskFlipDeg(0);
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className={`py-0.5 px-1 rounded border text-[10px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
                   !flipped && !globeMode
                     ? 'bg-sky-600/80 border-sky-400 text-white'
                     : 'bg-slate-800/75 border-slate-600/45 text-slate-200 hover:border-sky-400'
                 }`}
               >
-                Top Face
+                0° Top
               </button>
               <button
                 type="button"
                 disabled={globeMode}
-                title={globeMode ? 'Switch to Flat Disk to flip' : 'Flip disk upside down'}
+                title={globeMode ? 'Switch to Flat Disk to flip' : 'Set to 180° (Underside)'}
                 onClick={(e) => {
-                  if (!flipped) onToggleFlip();
+                  onSetDiskFlipDeg(180);
                   (e.currentTarget as HTMLElement).blur();
                 }}
-                className={`py-1 px-1.5 rounded border text-[10.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                className={`py-0.5 px-1 rounded border text-[10px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
                   flipped && !globeMode
                     ? 'bg-indigo-600/85 border-indigo-400 text-white'
                     : 'bg-slate-800/75 border-slate-600/45 text-slate-200 hover:border-indigo-400'
                 }`}
               >
-                Flip Under
+                180°
+              </button>
+              <button
+                type="button"
+                disabled={globeMode}
+                title="Front-to-back vertical plate flip (X axis)"
+                onClick={(e) => {
+                  onSetFlipAxis('x');
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className={`py-0.5 px-1 rounded border text-[10px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                  flipAxis === 'x'
+                    ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                    : 'bg-slate-800/75 border-slate-600/45 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Axis X
+              </button>
+              <button
+                type="button"
+                disabled={globeMode}
+                title="Side-to-side roll flip (Z axis)"
+                onClick={(e) => {
+                  onSetFlipAxis('z');
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className={`py-0.5 px-1 rounded border text-[10px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                  flipAxis === 'z'
+                    ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                    : 'bg-slate-800/75 border-slate-600/45 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Axis Z
               </button>
             </div>
           </div>

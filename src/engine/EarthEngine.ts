@@ -9,7 +9,9 @@ import {
   ContextMenuState,
   EclipseEntry,
   EngineSnapshot,
+  FlipAxis,
   LayerToggles,
+  MagneticFlowMode,
   MagneticPresetId,
   PlaceEntry,
   RideSpeedMode,
@@ -484,8 +486,15 @@ export class EarthEngine {
   private errorText: string | null = null;
   private mode: TerrainMode = 'terrain';
   private magneticPreset: MagneticPresetId = 'twoRing';
-  private flip = 0;
-  private flipTo = 0;
+  private flipDeg = 0;
+  private flipFromDeg = 0;
+  private flipTargetDeg = 0;
+  private flipAnimT = 1;
+  private flipAxis: FlipAxis = 'x';
+  private lastAnaKey = '';
+  private lastSunDayKey = '';
+  private lastSunDayMin = -20;
+  private lastSunDayMax = 45;
   private gTarget = 0;
   private gp = 0;
   private gm = 0;
@@ -592,7 +601,7 @@ export class EarthEngine {
     this.camera.position.set(0, 1250, 1450);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.maxPolarAngle = Math.PI / 2.02;
+    this.controls.maxPolarAngle = Math.PI;
     this.controls.minDistance = 8;
     this.controls.maxDistance = 90000;
     this.controls.zoomSpeed = 1.25;
@@ -849,8 +858,9 @@ export class EarthEngine {
     this.cuspLabelEl.style.display = 'none';
     this.labelLayer.appendChild(this.cuspLabelEl);
 
-    // Magnetic system (thinner red/blue polarity lines + rings + CERN LHC engine)
+    // Magnetic system (toroidal flowing polarity dots + rings + CERN LHC engine)
     this.magSystem = createMagneticSystem();
+    this.magSystem.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
     this.disk.add(this.magSystem.ringGroup, this.magSystem.fieldLines, this.magSystem.cernGroup);
 
     this.cernLabelEl = document.createElement('div');
@@ -1484,12 +1494,26 @@ export class EarthEngine {
       return null;
     }
 
-    // Flat disk raymarch in disk-local coords
+    // Flat disk raymarch in disk-local coords with analytical bounding-sphere clipping
     this.invMatrix.copy(this.disk.matrixWorld).invert();
     const o = this.raycaster.ray.origin.clone().applyMatrix4(this.invMatrix);
     const d = this.raycaster.ray.direction.clone().transformDirection(this.invMatrix);
+
+    const maxHUnits = Math.max(120, Math.abs(this.stats.max) * this.uniforms.uHS.value + 20, Math.abs(this.stats.min) * this.uniforms.uHS.value + 20);
+    const boundR = Math.hypot(DISK_RAD + 10, maxHUnits);
+    const b = o.dot(d);
+    const c = o.lengthSq() - boundR * boundR;
+    const disc = b * b - c;
+    if (disc < 0) return null;
+    const sqrtDisc = Math.sqrt(disc);
+    const tStart = Math.max(0, -b - sqrtDisc);
+    const tEnd = Math.min(12000, -b + sqrtDisc);
+    if (tEnd <= tStart) return null;
+
+    let prevT = tStart;
     let s0 = 0;
-    for (let t = 0; t < 12000; t += 2) {
+    const step = 2;
+    for (let t = tStart; t <= tEnd; t += step) {
       const x = o.x + d.x * t;
       const y = o.y + d.y * t;
       const z = o.z + d.z * t;
@@ -1497,23 +1521,46 @@ export class EarthEngine {
       const v = 0.5 - z / PLANE_W;
       if (!this.inDisc(u, v)) {
         s0 = 0;
+        prevT = t;
         continue;
       }
       const hEff = this.effectiveH(this.hUV(u, v));
       const sg = Math.sign(y - hEff * this.uniforms.uHS.value);
       if (s0 !== 0 && sg !== s0) {
-        const px = (u - 0.5) * PLANE_W;
-        const py = (v - 0.5) * PLANE_W;
+        // Binary refine surface crossing for sub-unit accuracy
+        let lo = prevT;
+        let hi = t;
+        for (let k = 0; k < 5; k++) {
+          const mid = 0.5 * (lo + hi);
+          const mx = o.x + d.x * mid;
+          const my = o.y + d.y * mid;
+          const mz = o.z + d.z * mid;
+          const mu = mx / PLANE_W + 0.5;
+          const mv = 0.5 - mz / PLANE_W;
+          if (!this.inDisc(mu, mv)) break;
+          const mh = this.effectiveH(this.hUV(mu, mv)) * this.uniforms.uHS.value;
+          if (Math.sign(my - mh) === s0) lo = mid;
+          else hi = mid;
+        }
+        const ft = 0.5 * (lo + hi);
+        const fx = o.x + d.x * ft;
+        const fz = o.z + d.z * ft;
+        const fu = fx / PLANE_W + 0.5;
+        const fv = 0.5 - fz / PLANE_W;
+        const fAlt = this.effectiveH(this.hUV(fu, fv));
+        const px = (fu - 0.5) * PLANE_W;
+        const py = (fv - 0.5) * PLANE_W;
         const r = Math.min(1, Math.hypot(px, py) / DISK_RAD);
         return {
-          u,
-          v,
+          u: fu,
+          v: fv,
           lat: 90 - 180 * r,
           lon: Math.atan2(px, -py) / RAD_DEG,
-          alt: hEff,
+          alt: fAlt,
         };
       }
       s0 = sg;
+      prevT = t;
     }
     return null;
   }
@@ -1648,6 +1695,7 @@ export class EarthEngine {
 
   /* ---------- Controls & Mode Setters ---------- */
   public setMode(mode: TerrainMode) {
+    const prevMode = this.mode;
     this.mode = mode;
     const modeIdx =
       mode === 'terrain'
@@ -1676,15 +1724,15 @@ export class EarthEngine {
     if (mode === 'bathymetry') {
       if (this.gTarget) this.toggleGlobe(false);
       if (this.eyeView) this.toggleEyeView(false);
-      this.flipTo = 1;
+      this.animateFlipTo(180);
       this.layers.trenchLabels = true;
       this.layers.flatOceans = false;
       this.uniforms.uFlatOcean.value = 0;
       if (!this.goal) {
         this.goal = { pos: new THREE.Vector3(0, 1250, 1450), tgt: new THREE.Vector3(), n: 0 };
       }
-    } else {
-      this.flipTo = 0;
+    } else if (prevMode === 'bathymetry') {
+      this.animateFlipTo(0);
     }
 
     this.lidarPatchGroup.visible = mode === 'lidarXray';
@@ -1711,6 +1759,11 @@ export class EarthEngine {
     this.magSystem.setPreset(preset);
     this.layers.magLines = true;
     this.layers.magRings = true;
+    this.emitSnapshot();
+  }
+
+  public setMagneticFlowMode(mode: MagneticFlowMode) {
+    this.magSystem.setFlowMode(mode);
     this.emitSnapshot();
   }
 
@@ -1791,9 +1844,50 @@ export class EarthEngine {
     this.emitSnapshot();
   }
 
+  private isUnderside(deg = this.flipDeg): boolean {
+    const norm = ((deg % 360) + 360) % 360;
+    return norm > 90 && norm < 270;
+  }
+
+  private animateFlipTo(targetDeg: number) {
+    const clamped = THREE.MathUtils.clamp(targetDeg, 0, 360);
+    if (Math.abs(clamped - this.flipDeg) < 0.01) {
+      this.flipDeg = clamped;
+      this.flipFromDeg = clamped;
+      this.flipTargetDeg = clamped;
+      this.flipAnimT = 1;
+      return;
+    }
+    this.flipFromDeg = this.flipDeg;
+    this.flipTargetDeg = clamped;
+    this.flipAnimT = 0;
+  }
+
+  public setDiskFlipDeg(deg: number) {
+    if (this.gTarget) return;
+    const clamped = THREE.MathUtils.clamp(deg, 0, 360);
+    this.flipDeg = clamped;
+    this.flipFromDeg = clamped;
+    this.flipTargetDeg = clamped;
+    this.flipAnimT = 1;
+    this.emitSnapshot();
+  }
+
+  public flipByDeg(deltaDeg: number) {
+    if (this.gTarget) return;
+    const next = (((this.flipDeg + deltaDeg) % 360) + 360) % 360;
+    this.setDiskFlipDeg(next);
+  }
+
+  public setFlipAxis(axis: FlipAxis) {
+    if (axis === this.flipAxis) return;
+    this.flipAxis = axis;
+    this.emitSnapshot();
+  }
+
   public toggleFlip() {
     if (this.gTarget) return;
-    this.flipTo = this.flipTo ? 0 : 1;
+    this.animateFlipTo(this.isUnderside(this.flipTargetDeg) ? 0 : 180);
     this.emitSnapshot();
   }
 
@@ -1803,7 +1897,7 @@ export class EarthEngine {
     if (next) {
       if (this.eyeView) this.toggleEyeView(false);
       this.stopRide();
-      this.flipTo = 0;
+      this.animateFlipTo(0);
       this.goal = { pos: new THREE.Vector3(0, 330, 1050), tgt: new THREE.Vector3(), n: 0 };
     } else {
       this.goal = { pos: new THREE.Vector3(0, 1250, 1450), tgt: new THREE.Vector3(), n: 0 };
@@ -1863,7 +1957,7 @@ export class EarthEngine {
     this.eyeZoom = 0;
     this.controls.enabled = !next;
     if (next) {
-      this.flipTo = 0;
+      this.animateFlipTo(0);
       this.yaw = 0;
       this.pitch = 0;
       this.camera.fov = 68;
@@ -2011,7 +2105,7 @@ export class EarthEngine {
     const off = this._v3.copy(this.camera.position).sub(this.controls.target);
     if (off.lengthSq() < 1e-4) off.set(0, 1000, 1);
     this._sph.setFromVector3(off);
-    if (this._sph.phi < 0.002) this._sph.phi = 0.002;
+    this._sph.phi = THREE.MathUtils.clamp(this._sph.phi, 0.002, Math.PI - 0.002);
     this._sph.theta = deg * RAD_DEG;
     off.setFromSpherical(this._sph);
     this.camera.position.copy(this.controls.target).add(off);
@@ -2066,7 +2160,7 @@ export class EarthEngine {
   public startRide(mode: Exclude<RideSpeedMode, null>) {
     if (this.gTarget) this.toggleGlobe(false);
     if (this.eyeView) this.toggleEyeView(false);
-    this.flipTo = 0;
+    this.animateFlipTo(0);
     this.goal = null;
     this.ride = mode;
     this.controls.enabled = false;
@@ -2210,10 +2304,10 @@ export class EarthEngine {
 
     const keepEye = this.eyeView && this.mode === 'lidarXray' && e.type === 'lidar';
     if (!keepEye) {
-      this.flipTo = e.type === 'tr' && !this.gTarget ? 1 : 0;
+      this.animateFlipTo(e.type === 'tr' && !this.gTarget ? 180 : 0);
       if (this.eyeView) this.toggleEyeView(false);
     } else {
-      this.flipTo = 0;
+      this.animateFlipTo(0);
     }
 
     if (e.name.includes('CERN LHC')) {
@@ -2242,7 +2336,14 @@ export class EarthEngine {
     }
 
     const L = item.p;
-    const P = this.flipTo ? new THREE.Vector3(-L.x, -L.y, L.z) : L.clone();
+    const targetRad = this.flipTargetDeg * RAD_DEG;
+    const P = L.clone().applyEuler(
+      new THREE.Euler(
+        this.flipAxis === 'x' ? targetRad : 0,
+        0,
+        this.flipAxis === 'z' ? targetRad : 0
+      )
+    );
     if (this.gTarget) {
       this.goal = {
         pos: L.clone().add(L.clone().normalize().multiplyScalar(320)),
@@ -2278,19 +2379,27 @@ export class EarthEngine {
     };
 
     const focusGeo = (lon: number, lat: number, alt: number | null, camOffset: THREE.Vector3, flipped = false) => {
-      this.flipTo = flipped ? 1 : 0;
+      const targetDeg = flipped ? 180 : 0;
+      this.animateFlipTo(targetDeg);
       this.setObserver(lon, lat, alt);
       const s = ((90 - lat) / 180) * DISK_RAD;
       const h = (alt ?? this.hAt(lon, lat)) * this.uniforms.uHS.value;
       const L = morphPos(s, lon, h, this.gK, this.gY);
-      const P = flipped ? new V(-L.x, -L.y, L.z) : L.clone();
+      const targetRad = targetDeg * RAD_DEG;
+      const P = L.clone().applyEuler(
+        new THREE.Euler(
+          this.flipAxis === 'x' ? targetRad : 0,
+          0,
+          this.flipAxis === 'z' ? targetRad : 0
+        )
+      );
       this.goal = { pos: P.clone().add(camOffset), tgt: P, n: 0 };
     };
 
     const focusGlobeAntarctica = (lon: number, lat: number, alt: number | null, camDist: number, exag = 90) => {
       this.activeEclipseId = null;
       this.setMode('terrain');
-      this.flipTo = 0;
+      this.animateFlipTo(0);
       this.setSimDate(11, 21, 12);
       if (!this.gTarget) this.toggleGlobe(true);
       this.setExaggeration(exag);
@@ -2354,7 +2463,7 @@ export class EarthEngine {
       case 'abyssOverview':
         this.activeEclipseId = null;
         this.setMode('bathymetry');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(500);
         view45();
         this.activePresetLabel = 'Sea Depths Topographic View';
@@ -2390,7 +2499,7 @@ export class EarthEngine {
       case 'slopeTectonic':
         this.activeEclipseId = null;
         this.setMode('reliefSlope');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(460);
         view45();
         this.activePresetLabel = 'Tectonic Scarps & Slope Relief';
@@ -2398,7 +2507,7 @@ export class EarthEngine {
       case 'disk':
         this.activeEclipseId = null;
         this.setMode('terrain');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(500);
         view45();
         this.activePresetLabel = 'Flat Disk 45° Overview';
@@ -2406,7 +2515,7 @@ export class EarthEngine {
       case 'depths':
         this.activeEclipseId = null;
         this.setMode('bathymetry');
-        this.flipTo = 1;
+        this.animateFlipTo(180);
         this.setExaggeration(500);
         view45();
         this.activePresetLabel = 'Ocean Depths (Flipped 45°)';
@@ -2414,7 +2523,7 @@ export class EarthEngine {
       case 'magonly':
         this.activeEclipseId = null;
         this.setMode('magneticOnly');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(160);
         this.goal = { pos: new V(0, 1080, 2450), tgt: new V(0, 0, 0), n: 0 };
         this.activePresetLabel = 'Magnetic Field Only';
@@ -2424,7 +2533,7 @@ export class EarthEngine {
         this.setCernActive(false);
         this.setMagneticPreset('fourPoleDielectric');
         this.setMode('magneticOnly');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(140);
         this.goal = { pos: new V(0, 1020, 2240), tgt: new V(0, -40, 0), n: 0 };
         this.activePresetLabel = '4-Magnet 90° Dielectric Funnel';
@@ -2432,7 +2541,7 @@ export class EarthEngine {
       case 'cernLhc':
         this.activeEclipseId = null;
         this.setMode('terrain');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(240);
         this.setCernMode('oneRing');
         focusGeo(6.0557, 46.233, 430, new V(22, 165, 225));
@@ -2457,7 +2566,7 @@ export class EarthEngine {
       case 'sight':
         this.activeEclipseId = null;
         this.setMode('sight');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(500);
         this.setObserver(86.925, 27.988, 8849);
         {
@@ -2470,7 +2579,7 @@ export class EarthEngine {
         this.activeEclipseId = null;
         this.setBandStep(1000);
         this.setMode('infrared');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(500);
         this.setObserver(16.37, 48.21, 3000);
         view45();
@@ -2480,7 +2589,7 @@ export class EarthEngine {
       case 'unioneye':
         this.activeEclipseId = null;
         this.setMode('terrain');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(110);
         this.setSimDate(11, 21, 0);
         this.setSpeed('3600');
@@ -2508,7 +2617,7 @@ export class EarthEngine {
       case 'cupp':
         this.activeEclipseId = null;
         this.setMode('terrain');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(200);
         this.setLayer('coffeeCup', true);
         this.setLayer('secondSunCusp', true);
@@ -2521,7 +2630,7 @@ export class EarthEngine {
       case 'newMoonWindow': {
         this.activeEclipseId = null;
         this.setMode('terrain');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(260);
         this.layers.sunMoon = true;
         this.layers.dayNight = true;
@@ -2586,7 +2695,7 @@ export class EarthEngine {
         this.setCernActive(false);
         this.setMagneticPreset('fourPoleDielectric');
         this.setMode('magneticOnly');
-        this.flipTo = 0;
+        this.animateFlipTo(0);
         this.setExaggeration(150);
         this.setObserver(77.37, -80.37, 4093);
         this.goal = { pos: new V(0, 1020, 2240), tgt: new V(0, -40, 0), n: 0 };
@@ -2647,7 +2756,7 @@ export class EarthEngine {
     this.stopRide();
     if (this.eyeView) this.toggleEyeView(false);
     if (this.mode === 'magneticOnly') this.setMode('terrain');
-    this.flipTo = 0;
+    this.animateFlipTo(0);
     this.layers.sunMoon = true;
     this.layers.dayNight = true;
     this.uniforms.uDN.value = 1;
@@ -2712,8 +2821,13 @@ export class EarthEngine {
   }
 
   private updateAnalemma() {
+    const dtUtc = new Date(this.simT);
     const tod = ((this.simT % 864e5) + 864e5) % 864e5;
-    const t0 = Date.UTC(new Date(this.simT).getUTCFullYear(), 0, 1) + tod;
+    const anaKey = `${dtUtc.getUTCFullYear()}:${Math.floor(tod / 60000)}`;
+    if (anaKey === this.lastAnaKey) return;
+    this.lastAnaKey = anaKey;
+
+    const t0 = Date.UTC(dtUtc.getUTCFullYear(), 0, 1) + tod;
     const a = this.anaL.geometry.attributes.position as THREE.BufferAttribute;
     const g = this.anaG.geometry.attributes.position as THREE.BufferAttribute;
     const p = this._v3;
@@ -2755,22 +2869,25 @@ export class EarthEngine {
       this.magSystem.ringGroup.visible =
         (isMagOnly || this.layers.magRings) && this.gm < 0.001;
       this.rim.visible = this.gm < 0.001;
-      this.controls.maxPolarAngle = this.gTarget || this.gm > 0.001 ? Math.PI : Math.PI / 2.02;
+      this.controls.maxPolarAngle = Math.PI;
       this.controls.minDistance = 8;
       this.controls.maxDistance = 90000;
 
-      if (this.flip !== this.flipTo) {
-        this.flip += (Math.sign(this.flipTo - this.flip) * dt) / 1.4;
-        if (Math.abs(this.flip - this.flipTo) < dt / 1.4) this.flip = this.flipTo;
+      if (this.flipAnimT < 1) {
+        this.flipAnimT = Math.min(1, this.flipAnimT + dt / 1.4);
+        const s = this.flipAnimT * this.flipAnimT * (3 - 2 * this.flipAnimT);
+        this.flipDeg = this.flipFromDeg + (this.flipTargetDeg - this.flipFromDeg) * s;
       }
-      const easeFlip = this.flip * this.flip * (3 - 2 * this.flip);
-      this.disk.rotation.z = Math.PI * easeFlip;
+      const flipRad = this.flipDeg * RAD_DEG;
+      this.disk.rotation.x = this.flipAxis === 'x' ? flipRad : 0;
+      this.disk.rotation.z = this.flipAxis === 'z' ? flipRad : 0;
+      const underside = this.isUnderside(this.flipDeg);
       this.water.visible =
         !isMagOnly &&
         this.mode !== 'bathymetry' &&
         this.mode !== 'lidarXray' &&
         this.layers.water &&
-        easeFlip < 0.5;
+        !underside;
 
       if (this.goal) {
         const lerpAlpha = 1 - Math.exp(-4.2 * dt);
@@ -2869,9 +2986,13 @@ export class EarthEngine {
             off.setFromSpherical(this._sph);
             this.camera.position.copy(this.controls.target).add(off);
           } else {
-            // Flat / Tilted Disk mode: pan camera + target across map proportional to zoom height
+            // Flat / Tilted / Flipped Disk mode: pan camera + target across screen-horizontal or disk plane
             this.camera.getWorldDirection(this._v3);
             this._v3.y = 0;
+            if (this._v3.lengthSq() < 1e-4) {
+              this._v3.copy(this.camera.up).applyQuaternion(this.camera.quaternion);
+              this._v3.y = 0;
+            }
             if (this._v3.lengthSq() < 1e-6) this._v3.set(0, 0, -1);
             this._v3.normalize();
             const rt = this._v3b.set(-this._v3.z, 0, this._v3.x);
@@ -2948,7 +3069,7 @@ export class EarthEngine {
       }
 
       // Update NASA LiDAR high-res 3D bare-earth terrain patch & CERN LHC local ring engine
-      if (this.mode === 'lidarXray' && this.lidarPatchMesh && this.gm < 0.001 && easeFlip < 0.5) {
+      if (this.mode === 'lidarXray' && this.lidarPatchMesh && this.gm < 0.001 && !underside) {
         const sLat = Number(this.lidarPatchMesh.userData.lat ?? 0);
         const sLon = Number(this.lidarPatchMesh.userData.lon ?? 0);
         const sAlt = Number(this.lidarPatchMesh.userData.alt ?? 0);
@@ -2961,7 +3082,7 @@ export class EarthEngine {
         this.lidarPatchGroup.visible = false;
       }
 
-      const showCern = this.cernActive && this.gm < 0.001 && easeFlip < 0.5;
+      const showCern = this.cernActive && this.gm < 0.001 && !underside;
       this.magSystem.cernGroup.visible = showCern;
       if (showCern) {
         const cLat = 46.233;
@@ -3026,15 +3147,15 @@ export class EarthEngine {
 
         let vis =
           this._v3.z < 1 && Math.abs(this._v3.x) < 1.05 && Math.abs(this._v3.y) < 1.05;
-        if (tp === 'pk') vis = vis && this.layers.peakLabels && easeFlip < 0.5;
-        else if (tp === 'city') vis = vis && this.layers.cityLabels && easeFlip < 0.5;
+        if (tp === 'pk') vis = vis && this.layers.peakLabels && !underside;
+        else if (tp === 'city') vis = vis && this.layers.cityLabels && !underside;
         else if (tp === 'tr')
-          vis = vis && this.layers.trenchLabels && (easeFlip > 0.5 || this.gm > 0.5);
+          vis = vis && this.layers.trenchLabels && (underside || this.gm > 0.5);
         else if (tp === 'lidar')
           vis =
             vis &&
             (this.mode === 'lidarXray' || this.layers.lidarLabels) &&
-            easeFlip < 0.5;
+            !underside;
         else if (tp === 'mag')
           vis = vis && (isMagOnly || this.layers.magRings) && this.gm < 0.001;
         else vis = vis && this.layers.geoLabels && !this.eyeView;
@@ -3076,7 +3197,7 @@ export class EarthEngine {
       }
 
       // Update 3D "2nd Sun" Caustic Cusp & Nephroid across the main Earth Disk
-      const showCusp = this.layers.secondSunCusp && !isMagOnly && this.gm < 0.001 && easeFlip < 0.5;
+      const showCusp = this.layers.secondSunCusp && !isMagOnly && this.gm < 0.001 && !underside;
       this.cuspGroup.visible = showCusp;
       if (showCusp) {
         const sunHorizLen = Math.hypot(this._sunPos.x, this._sunPos.z) || 1;
@@ -3158,7 +3279,7 @@ export class EarthEngine {
 
       if ((this.hudTimer += dt) > 0.25) {
         this.hudTimer = 0;
-        this.emitSnapshot(a, easeFlip);
+        this.emitSnapshot(a);
       }
 
       if (this.isSoftwareGl) this.afterDraw(tick);
@@ -3241,21 +3362,31 @@ export class EarthEngine {
     sunFarGlowMat.opacity = fs;
   }
 
-  private emitSnapshot(a = astro(this.simT), easeFlip = this.flip * this.flip * (3 - 2 * this.flip)) {
+  private emitSnapshot(a = astro(this.simT)) {
     const t = new Date(this.simT);
     const doy = Math.floor((this.simT - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5) + 1;
     const g = this.obsGeo();
     const S = azAlt(g.lat, g.lon, a.sLat, a.sLon);
     const M = azAlt(g.lat, g.lon, a.mLat, a.mLon);
-    const d0 = Math.floor(this.simT / 864e5) * 864e5;
-    let mn = 1e9;
-    let mx = -1e9;
-    for (let i = 0; i < 48; i++) {
-      const q = astro(d0 + i * 18e5);
-      const z = azAlt(g.lat, g.lon, q.sLat, q.sLon).alt;
-      if (z < mn) mn = z;
-      if (z > mx) mx = z;
+    const dayBucket = Math.floor(this.simT / 864e5);
+    const sunDayKey = `${dayBucket}:${g.lat.toFixed(2)}:${g.lon.toFixed(2)}`;
+    if (sunDayKey !== this.lastSunDayKey) {
+      this.lastSunDayKey = sunDayKey;
+      const d0 = dayBucket * 864e5;
+      let mn = 1e9;
+      let mx = -1e9;
+      for (let i = 0; i < 48; i++) {
+        const q = astro(d0 + i * 18e5);
+        const z = azAlt(g.lat, g.lon, q.sLat, q.sLon).alt;
+        if (z < mn) mn = z;
+        if (z > mx) mx = z;
+      }
+      this.lastSunDayMin = mn;
+      this.lastSunDayMax = mx;
     }
+    const mn = this.lastSunDayMin;
+    const mx = this.lastSunDayMax;
+    const underside = this.isUnderside(this.flipDeg);
 
     // Compass
     this.camera.getWorldDirection(this._v3);
@@ -3275,13 +3406,16 @@ export class EarthEngine {
       errorText: this.errorText,
       mode: this.mode,
       magneticPreset: this.magneticPreset,
+      magneticFlowMode: this.magSystem.getFlowMode(),
       magnetismEnabled: this.layers.magLines || this.layers.magRings,
       cernActive: this.cernActive,
       cernMode: this.cernMode,
       cernVortexTwist: this.cernVortexTwist,
       cernNullKm: this.magSystem.getCernNullDistanceKm(),
       globeMode: Boolean(this.gTarget),
-      flipped: this.flipTo === 1,
+      flipped: this.isUnderside(this.flipTargetDeg),
+      flipDeg: Math.round(((this.flipDeg % 360) + 360) % 360),
+      flipAxis: this.flipAxis,
       eyeView: this.eyeView,
       ride: this.ride,
       speedValue: this.speedValue,
@@ -3316,8 +3450,8 @@ export class EarthEngine {
       dataMax: this.stats.max,
       compassDeg: (pAz - camAz) / RAD_DEG,
       compassHeading: `${(90 - 180 * rr).toFixed(1)}° ${(Math.atan2(lc.x, lc.z) / RAD_DEG).toFixed(1)}°`,
-      compassEastLabel: easeFlip > 0.5 ? 'W' : 'E',
-      compassWestLabel: easeFlip > 0.5 ? 'E' : 'W',
+      compassEastLabel: underside ? 'W' : 'E',
+      compassWestLabel: underside ? 'E' : 'W',
       camDist: this.eyeView
         ? Math.round(this.eyeZoom)
         : Math.round(this.camera.position.distanceTo(this.controls.target)),

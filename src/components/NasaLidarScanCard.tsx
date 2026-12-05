@@ -22,7 +22,7 @@ export const NasaLidarScanCard: React.FC<NasaLidarScanCardProps> = ({
   const [err, setErr] = useState<string | null>(null);
 
   const activeSite = LIDAR_ARCHAEOLOGY_SITES.find(
-    (s) => Math.hypot(s.lat - obsLat, s.lon - obsLon) < 0.35
+    (s) => Math.hypot(s.lat - obsLat, s.lon - obsLon) < 0.45
   );
 
   useEffect(() => {

@@ -361,6 +361,9 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
                   ? 'Single Equator Ring'
                   : '4-Magnet 90° Funnel'}
             </div>
+            <div className="text-[10.5px] text-cyan-300/90">
+              Dots: {snap.magneticFlowMode === 'dc' ? 'DC Toroidal Stream' : 'AC Up/Down Oscillation'}
+            </div>
           </div>
         )}
       </div>
