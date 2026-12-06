@@ -11,12 +11,14 @@ const CURVE_SAMPLES = 256;
 interface TracedCurve {
   pts: Array<[number, number, number, number]>;
   closed: boolean;
+  pole: 1 | -1; // +1 = North pole (Blue, +dir), -1 = South pole (Red, -dir)
 }
 
 interface MagneticBundle {
   dotGeo: THREE.BufferGeometry;
   lineGeo: THREE.BufferGeometry;
   tex: THREE.DataTexture;
+  auxTex: THREE.DataTexture; // R = opposite-pole intersection [0..1], G = curve pole [+1|-1]
 }
 
 function packCurvesToMagneticBundle(
@@ -24,13 +26,15 @@ function packCurvesToMagneticBundle(
   dotSpacing: number,
   minDots: number,
   maxDots: number,
-  worldSpeed: number
+  worldSpeed: number,
+  intersectRadius = 22
 ): MagneticBundle {
   const validCurves: Array<{
     pts: Array<[number, number, number, number]>;
     S: number[];
     totalS: number;
     closed: boolean;
+    pole: 1 | -1;
   }> = [];
 
   const lnb: number[] = [];
@@ -47,7 +51,7 @@ function packCurvesToMagneticBundle(
     }
     const totalS = S[S.length - 1];
     if (!Number.isFinite(totalS) || totalS < 1e-3) continue;
-    validCurves.push({ pts: c.pts, S, totalS, closed: c.closed });
+    validCurves.push({ pts: c.pts, S, totalS, closed: c.closed, pole: c.pole });
     for (const v of c.pts) {
       if (Number.isFinite(v[3])) lnb.push(Math.log(Math.max(v[3], 1e-12)));
     }
@@ -60,29 +64,11 @@ function packCurvesToMagneticBundle(
 
   const numCurves = Math.max(1, validCurves.length);
   const texData = new Float32Array(CURVE_SAMPLES * numCurves * 4);
+  const auxData = new Float32Array(CURVE_SAMPLES * numCurves * 4);
 
-  const pos: number[] = [];
-  const aSeedT: number[] = [];
-  const aRow: number[] = [];
-  const aClosed: number[] = [];
-  const aSpeed: number[] = [];
-  const aStream: number[] = [];
-  const aDetail: number[] = [];
-  const aPairFreq: number[] = [];
-
-  // Screen-space expanded ribbon triangles for crisp customizable line thickness
-  const linePos: number[] = [];
-  const lineOtherPos: number[] = [];
-  const lineSide: number[] = [];
-  const lineEnd: number[] = [];
-  const lineS: number[] = [];
-  const lineB: number[] = [];
-  const linePol: number[] = [];
-  const lineIdx: number[] = [];
-  let lineVertCount = 0;
-
+  // Pass 1: Resample all curves uniformly by arc length into texData
   for (let row = 0; row < validCurves.length; row++) {
-    const { pts, S, totalS, closed } = validCurves[row];
+    const { pts, S, totalS, pole } = validCurves[row];
     const rowBase = row * CURVE_SAMPLES * 4;
     let segIdx = 0;
 
@@ -108,20 +94,218 @@ function packCurvesToMagneticBundle(
       texData[o + 1] = Number.isFinite(y) ? y : 0;
       texData[o + 2] = Number.isFinite(z) ? z : 0;
       texData[o + 3] = Number.isFinite(bn) ? bn : 0.5;
+
+      auxData[o] = 0;
+      auxData[o + 1] = pole;
+      auxData[o + 2] = 0;
+      auxData[o + 3] = 1;
+    }
+  }
+
+  // Pass 2: Spatial voxel hash separately for North (+1) & South (-1) samples to find true geometric crossings
+  const cellSize = Math.max(2.5, intersectRadius);
+  const invCell = 1 / cellSize;
+  const hashCoord = (x: number, y: number, z: number): number => {
+    const ix = Math.max(-500, Math.min(500, Math.floor(x * invCell))) + 512;
+    const iy = Math.max(-500, Math.min(500, Math.floor(y * invCell))) + 512;
+    const iz = Math.max(-500, Math.min(500, Math.floor(z * invCell))) + 512;
+    return (ix * 1024 + iy) * 1024 + iz;
+  };
+
+  const northGrid = new Map<number, number[]>();
+  const southGrid = new Map<number, number[]>();
+  const gridSampleStride = validCurves.length > 360 ? 2 : 1;
+
+  for (let row = 0; row < validCurves.length; row++) {
+    const pole = validCurves[row].pole;
+    const grid = pole > 0 ? northGrid : southGrid;
+    const rowBase = row * CURVE_SAMPLES * 4;
+    for (let k = 0; k < CURVE_SAMPLES; k += gridSampleStride) {
+      const o = rowBase + k * 4;
+      const key = hashCoord(texData[o], texData[o + 1], texData[o + 2]);
+      let bucket = grid.get(key);
+      if (!bucket) {
+        bucket = [];
+        grid.set(key, bucket);
+      }
+      bucket.push(row * CURVE_SAMPLES + k);
+    }
+  }
+
+  const thresh2 = intersectRadius * intersectRadius;
+  const pos: number[] = [];
+  const aSeedT: number[] = [];
+  const aRow: number[] = [];
+  const aClosed: number[] = [];
+  const aSpeed: number[] = [];
+  const aStream: number[] = [];
+  const aDetail: number[] = [];
+  const aIsNode: number[] = [];
+
+  // Deduplicated Ferrocell white intersection node centers
+  const nodeGrid = new Map<number, Array<[number, number, number]>>();
+  const dedupDist = intersectRadius * 0.92;
+  const dedupDist2 = dedupDist * dedupDist;
+
+  for (let row = 0; row < validCurves.length; row++) {
+    const pole = validCurves[row].pole;
+    const oppGrid = pole > 0 ? southGrid : northGrid;
+    const rowBase = row * CURVE_SAMPLES * 4;
+    const rowBestOppX = new Float32Array(CURVE_SAMPLES);
+    const rowBestOppY = new Float32Array(CURVE_SAMPLES);
+    const rowBestOppZ = new Float32Array(CURVE_SAMPLES);
+
+    for (let k = 0; k < CURVE_SAMPLES; k++) {
+      const o = rowBase + k * 4;
+      const x = texData[o];
+      const y = texData[o + 1];
+      const z = texData[o + 2];
+
+      const ix = Math.max(-500, Math.min(500, Math.floor(x * invCell))) + 512;
+      const iy = Math.max(-500, Math.min(500, Math.floor(y * invCell))) + 512;
+      const iz = Math.max(-500, Math.min(500, Math.floor(z * invCell))) + 512;
+
+      let minD2 = thresh2;
+      let bestOx = x;
+      let bestOy = y;
+      let bestOz = z;
+
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            const nKey = ((ix + dx) * 1024 + (iy + dy)) * 1024 + (iz + dz);
+            const bucket = oppGrid.get(nKey);
+            if (!bucket) continue;
+            for (let bIdx = 0; bIdx < bucket.length; bIdx++) {
+              const packed = bucket[bIdx];
+              const oo = packed * 4;
+              const ox = texData[oo];
+              const oy = texData[oo + 1];
+              const oz = texData[oo + 2];
+              const ddx = x - ox;
+              const ddy = y - oy;
+              const ddz = z - oz;
+              const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+              if (d2 < minD2) {
+                minD2 = d2;
+                bestOx = ox;
+                bestOy = oy;
+                bestOz = oz;
+              }
+            }
+          }
+        }
+      }
+
+      const dist = Math.sqrt(minD2);
+      const rawScore = Math.max(0, Math.min(1, (intersectRadius - dist) / (intersectRadius * 0.78)));
+      const score = rawScore * rawScore * (3 - 2 * rawScore);
+      auxData[o] = score;
+      rowBestOppX[k] = bestOx;
+      rowBestOppY[k] = bestOy;
+      rowBestOppZ[k] = bestOz;
     }
 
-    // Build screen-space quad strips per segment (stride 2 on ultra-dense polylines for smooth 60fps perf)
-    const stride = pts.length > 260 ? 2 : 1;
+    // Emit crisp stationary White Ferrocell intersection nodes at local crossing peaks on North lines
+    if (pole > 0) {
+      const rowV = (row + 0.5) / numCurves;
+      for (let k = 2; k < CURVE_SAMPLES - 2; k++) {
+        const o = rowBase + k * 4;
+        const sCur = auxData[o];
+        if (sCur < 0.34) continue;
+        const sPrev = auxData[rowBase + (k - 1) * 4];
+        const sNext = auxData[rowBase + (k + 1) * 4];
+        if (sCur < sPrev || sCur < sNext) continue;
+
+        const mx = 0.5 * (texData[o] + rowBestOppX[k]);
+        const my = 0.5 * (texData[o + 1] + rowBestOppY[k]);
+        const mz = 0.5 * (texData[o + 2] + rowBestOppZ[k]);
+        if (!Number.isFinite(mx) || !Number.isFinite(my) || !Number.isFinite(mz)) continue;
+
+        const ix = Math.max(-500, Math.min(500, Math.floor(mx * invCell))) + 512;
+        const iy = Math.max(-500, Math.min(500, Math.floor(my * invCell))) + 512;
+        const iz = Math.max(-500, Math.min(500, Math.floor(mz * invCell))) + 512;
+        let duplicate = false;
+        for (let dx = -1; dx <= 1 && !duplicate; dx++) {
+          for (let dy = -1; dy <= 1 && !duplicate; dy++) {
+            for (let dz = -1; dz <= 1 && !duplicate; dz++) {
+              const list = nodeGrid.get(((ix + dx) * 1024 + (iy + dy)) * 1024 + (iz + dz));
+              if (!list) continue;
+              for (let j = 0; j < list.length; j++) {
+                const pt = list[j];
+                const ddx = mx - pt[0];
+                const ddy = my - pt[1];
+                const ddz = mz - pt[2];
+                if (ddx * ddx + ddy * ddy + ddz * ddz < dedupDist2) {
+                  duplicate = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+        if (duplicate) continue;
+
+        const key = (ix * 1024 + iy) * 1024 + iz;
+        let list = nodeGrid.get(key);
+        if (!list) {
+          list = [];
+          nodeGrid.set(key, list);
+        }
+        list.push([mx, my, mz]);
+
+        pos.push(mx, my, mz);
+        aSeedT.push(k / (CURVE_SAMPLES - 1));
+        aRow.push(rowV);
+        aClosed.push(1.0);
+        aSpeed.push(sCur);
+        aStream.push(0.0);
+        aDetail.push(0.0);
+        aIsNode.push(1.0);
+      }
+    }
+  }
+
+  // Screen-space expanded ribbon triangles for crisp customizable line thickness
+  const linePos: number[] = [];
+  const lineOtherPos: number[] = [];
+  const lineSide: number[] = [];
+  const lineEnd: number[] = [];
+  const lineS: number[] = [];
+  const lineB: number[] = [];
+  const linePol: number[] = [];
+  const lineIntersect: number[] = [];
+  const lineIdx: number[] = [];
+  let lineVertCount = 0;
+
+  const highCurveStride = validCurves.length > 380 ? 3 : 2;
+
+  for (let row = 0; row < validCurves.length; row++) {
+    const { pts, S, totalS, closed, pole } = validCurves[row];
+    const rowBase = row * CURVE_SAMPLES * 4;
+
+    const sampleAuxIntersect = (tNorm: number): number => {
+      const s = Math.max(0, Math.min(1, tNorm)) * (CURVE_SAMPLES - 1);
+      const i0 = Math.floor(s);
+      const i1 = Math.min(CURVE_SAMPLES - 1, i0 + 1);
+      const f = s - i0;
+      const a0 = auxData[rowBase + i0 * 4];
+      const a1 = auxData[rowBase + i1 * 4];
+      return a0 + (a1 - a0) * f;
+    };
+
+    // Build screen-space quad strips per segment (stride keeps high curve counts silky smooth)
+    const stride = pts.length > 180 ? highCurveStride : 1;
     let prevPt = pts[0];
     let prevS = S[0];
     let prevB = Math.max(0, Math.min(1, (Math.log(Math.max(prevPt[3], 1e-12)) - lo) / spanB));
-    let prevPol = closed ? 0 : 1;
+    let prevIntersect = sampleAuxIntersect(0);
 
     for (let i = stride; i < pts.length; i += stride) {
       const pt = pts[i];
       const tNorm = S[i] / totalS;
       const bn = Math.max(0, Math.min(1, (Math.log(Math.max(pt[3], 1e-12)) - lo) / spanB));
-      const pol = closed ? Math.sin(tNorm * Math.PI * 2) : 1 - 2 * tNorm;
+      const curIntersect = sampleAuxIntersect(tNorm);
 
       const ax = prevPt[0];
       const ay = prevPt[1];
@@ -146,7 +330,8 @@ function packCurvesToMagneticBundle(
         lineEnd.push(0);
         lineS.push(prevS);
         lineB.push(prevB);
-        linePol.push(prevPol);
+        linePol.push(pole);
+        lineIntersect.push(prevIntersect);
 
         // v1: start, +side
         linePos.push(ax, ay, az);
@@ -155,7 +340,8 @@ function packCurvesToMagneticBundle(
         lineEnd.push(0);
         lineS.push(prevS);
         lineB.push(prevB);
-        linePol.push(prevPol);
+        linePol.push(pole);
+        lineIntersect.push(prevIntersect);
 
         // v2: end, -side
         linePos.push(bx, by, bz);
@@ -164,7 +350,8 @@ function packCurvesToMagneticBundle(
         lineEnd.push(1);
         lineS.push(S[i]);
         lineB.push(bn);
-        linePol.push(pol);
+        linePol.push(pole);
+        lineIntersect.push(curIntersect);
 
         // v3: end, +side
         linePos.push(bx, by, bz);
@@ -173,7 +360,8 @@ function packCurvesToMagneticBundle(
         lineEnd.push(1);
         lineS.push(S[i]);
         lineB.push(bn);
-        linePol.push(pol);
+        linePol.push(pole);
+        lineIntersect.push(curIntersect);
 
         lineIdx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
         lineVertCount += 4;
@@ -182,13 +370,12 @@ function packCurvesToMagneticBundle(
       prevPt = pt;
       prevS = S[i];
       prevB = bn;
-      prevPol = pol;
+      prevIntersect = curIntersect;
     }
 
     const rowV = (row + 0.5) / numCurves;
-    // Keep multiple of 4 so opposing Red/Blue streams pair symmetrically at all zoom densities
     const rawDots = Math.max(minDots, Math.min(maxDots, Math.round(totalS / dotSpacing)));
-    const numDots = Math.max(4, Math.round(rawDots / 4) * 4);
+    const numDots = Math.max(4, Math.round(rawDots / 2) * 2);
     const speedNorm = Math.max(0.18, Math.min(2.6, worldSpeed / Math.max(totalS, 24)));
     const stagger = ((row * 0.37) % 1) / numDots;
 
@@ -201,11 +388,11 @@ function packCurvesToMagneticBundle(
       aRow.push(rowV);
       aClosed.push(closed ? 1.0 : 0.0);
       aSpeed.push(speedNorm);
-      // Balanced North (+1) and South (-1) counter-flowing streams
-      aStream.push((Math.floor(d / 2) + row) % 2 === 0 ? 1.0 : -1.0);
-      // 0 = always visible core dot; 1 = high-frequency detail dot revealed when zoomed out (~30,000 km) or Magnetic Only
+      // Every dot on a North curve (+1) flows one direction (Blue); every dot on a South curve (-1) flows opposite (Red)
+      aStream.push(pole);
+      // 0 = always visible core dot; 1 = extra dense dot revealed progressively at zoom out or Magnetic Only
       aDetail.push(d % 2 === 1 ? 1.0 : 0.0);
-      aPairFreq.push(numDots);
+      aIsNode.push(0.0);
     }
   }
 
@@ -222,6 +409,19 @@ function packCurvesToMagneticBundle(
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.needsUpdate = true;
 
+  const auxTex = new THREE.DataTexture(
+    auxData,
+    CURVE_SAMPLES,
+    numCurves,
+    THREE.RGBAFormat,
+    THREE.FloatType
+  );
+  auxTex.minFilter = THREE.NearestFilter;
+  auxTex.magFilter = THREE.NearestFilter;
+  auxTex.wrapS = THREE.ClampToEdgeWrapping;
+  auxTex.wrapT = THREE.ClampToEdgeWrapping;
+  auxTex.needsUpdate = true;
+
   const dotGeo = new THREE.BufferGeometry();
   dotGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   dotGeo.setAttribute('aSeedT', new THREE.Float32BufferAttribute(aSeedT, 1));
@@ -230,7 +430,7 @@ function packCurvesToMagneticBundle(
   dotGeo.setAttribute('aSpeed', new THREE.Float32BufferAttribute(aSpeed, 1));
   dotGeo.setAttribute('aStream', new THREE.Float32BufferAttribute(aStream, 1));
   dotGeo.setAttribute('aDetail', new THREE.Float32BufferAttribute(aDetail, 1));
-  dotGeo.setAttribute('aPairFreq', new THREE.Float32BufferAttribute(aPairFreq, 1));
+  dotGeo.setAttribute('aIsNode', new THREE.Float32BufferAttribute(aIsNode, 1));
 
   const lineGeo = new THREE.BufferGeometry();
   lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePos, 3));
@@ -240,9 +440,10 @@ function packCurvesToMagneticBundle(
   lineGeo.setAttribute('aS', new THREE.Float32BufferAttribute(lineS, 1));
   lineGeo.setAttribute('aB', new THREE.Float32BufferAttribute(lineB, 1));
   lineGeo.setAttribute('aPol', new THREE.Float32BufferAttribute(linePol, 1));
+  lineGeo.setAttribute('aIntersect', new THREE.Float32BufferAttribute(lineIntersect, 1));
   lineGeo.setIndex(new THREE.Uint32BufferAttribute(lineIdx, 1));
 
-  return { dotGeo, lineGeo, tex };
+  return { dotGeo, lineGeo, tex, auxTex };
 }
 
 function loopB(a: number, n: number, r: number, y: number): [number, number] {
@@ -357,8 +558,10 @@ function buildAxisymmetricMagneticBundle(
   azimuthCount = MK,
   maxRadiusBound = 2300,
   stepClamp: [number, number] = [1.5, 16],
-  dotSpacing = 9.5,
-  worldSpeed = 190
+  dotSpacing = 6.2,
+  worldSpeed = 190,
+  chiralTwistRad = 0.28,
+  intersectRadius = 22
 ): MagneticBundle {
   const radialPolys: Array<{ pts: Array<[number, number, number]>; closed: boolean }> = [];
   for (const [r0, y0] of seeds) {
@@ -376,20 +579,22 @@ function buildAxisymmetricMagneticBundle(
   const curves: TracedCurve[] = [];
   for (const q of radialPolys) {
     for (let m = 0; m < azimuthCount; m++) {
-      const ph = (m / azimuthCount) * 2 * Math.PI;
-      const c = Math.cos(ph);
-      const sn = Math.sin(ph);
-      const pts3d: Array<[number, number, number, number]> = q.pts.map((p) => [
-        p[0] * c,
-        p[1],
-        p[0] * sn,
-        p[2],
-      ]);
-      curves.push({ pts: pts3d, closed: q.closed });
+      const pole: 1 | -1 = m % 2 === 0 ? 1 : -1;
+      const basePh = (m / azimuthCount) * 2 * Math.PI;
+      const pts3d: Array<[number, number, number, number]> = q.pts.map((p) => {
+        const r = p[0];
+        const y = p[1];
+        const rNorm = Math.min(1.8, Math.hypot(r, y) / DISK_RAD);
+        const yAtten = 1 / (1 + Math.abs(y) / 680);
+        // Alternating chiral Ferrocell twist: North (+1) spirals clockwise, South (-1) counter-clockwise
+        const ph = basePh + pole * chiralTwistRad * rNorm * yAtten;
+        return [r * Math.cos(ph), y, r * Math.sin(ph), p[2]];
+      });
+      curves.push({ pts: pts3d, closed: q.closed, pole });
     }
   }
 
-  return packCurvesToMagneticBundle(curves, dotSpacing, 24, 168, worldSpeed);
+  return packCurvesToMagneticBundle(curves, dotSpacing, 28, 220, worldSpeed, intersectRadius);
 }
 
 /* ---------- 4-Magnet 90° Dielectric Funnel ("Trichter") Model ---------- */
@@ -480,28 +685,34 @@ const BIRKELAND_COILS: CoilSeg[] = [
   ...makeCoilSegments(0, 0, 0, A1, 1.35, 110),
 ];
 
-function fieldVecBirkelandHelix3D(x: number, y: number, z: number): [number, number, number] {
+function fieldVecBirkelandHelix3D(
+  x: number,
+  y: number,
+  z: number,
+  twistSign = 1
+): [number, number, number] {
   const b = evalCoilSegments(BIRKELAND_COILS, x, y, z, 4.0);
   const r2 = x * x + z * z;
   const rr = Math.sqrt(r2);
-  // Azimuthal field-aligned Birkeland twist peaking in Arctic & mid-latitude funnels
-  const swirl = (0.0028 * Math.exp(-Math.abs(y) / 480)) / Math.pow(r2 + 2800, 0.88);
-  const signTwist = rr < REQ ? 1 : -0.65;
-  return [b[0] - z * swirl * signTwist, b[1], b[2] + x * swirl * signTwist];
+  // Opposing helical twist per pole (North +1 right-handed, South -1 left-handed) braids & crosses at nodal cascades
+  const swirl = (0.0034 * Math.exp(-Math.abs(y) / 520)) / Math.pow(r2 + 2500, 0.86);
+  const radialFlip = rr < REQ ? 1 : -0.72;
+  return [b[0] - z * swirl * radialFlip * twistSign, b[1], b[2] + x * swirl * radialFlip * twistSign];
 }
 
 function trace3DStreamlineBundle(
-  evalFn: (x: number, y: number, z: number) => [number, number, number],
-  seeds: Array<[number, number, number]>,
+  evalFn: (x: number, y: number, z: number, pole: 1 | -1) => [number, number, number],
+  seeds: Array<{ pos: [number, number, number]; pole: 1 | -1 }>,
   nearestDistFn: (x: number, y: number, z: number) => number,
   maxRadiusBound: number,
   stepClamp: [number, number],
-  dotSpacing = 9.5,
-  worldSpeed = 190
+  dotSpacing = 6.2,
+  worldSpeed = 190,
+  intersectRadius = 22
 ): MagneticBundle {
-  const traceOne = (x0: number, y0: number, z0: number, dir: number) => {
+  const traceOne = (x0: number, y0: number, z0: number, dir: number, pole: 1 | -1) => {
     const stepFn = (x: number, y: number, z: number): [number, number, number, number] => {
-      const b = evalFn(x, y, z);
+      const b = evalFn(x, y, z, pole);
       const m = Math.hypot(b[0], b[1], b[2]) || 1e-12;
       return [(dir * b[0]) / m, (dir * b[1]) / m, (dir * b[2]) / m, m];
     };
@@ -535,27 +746,31 @@ function trace3DStreamlineBundle(
   };
 
   const curves: TracedCurve[] = [];
-  for (const [x0, y0, z0] of seeds) {
-    const fw = traceOne(x0, y0, z0, 1);
-    const bw = fw.closed ? { pts: [] } : traceOne(x0, y0, z0, -1);
-    const b0 = evalFn(x0, y0, z0);
+  for (const { pos: [x0, y0, z0], pole } of seeds) {
+    const fw = traceOne(x0, y0, z0, 1, pole);
+    const bw = fw.closed ? { pts: [] } : traceOne(x0, y0, z0, -1, pole);
+    const b0 = evalFn(x0, y0, z0, pole);
     const seed: [number, number, number, number] = [x0, y0, z0, Math.hypot(b0[0], b0[1], b0[2]) || 1e-12];
     const pts = [...bw.pts.reverse(), seed, ...fw.pts];
     if (fw.closed) pts.push(seed);
-    curves.push({ pts, closed: fw.closed });
+    curves.push({ pts, closed: fw.closed, pole });
   }
 
-  return packCurvesToMagneticBundle(curves, dotSpacing, 24, 156, worldSpeed);
+  return packCurvesToMagneticBundle(curves, dotSpacing, 28, 220, worldSpeed, intersectRadius);
 }
 
 function buildFourPoleDielectricBundle(): MagneticBundle {
-  const seeds: Array<[number, number, number]> = [];
+  const seeds: Array<{ pos: [number, number, number]; pole: 1 | -1 }> = [];
+  let seq = 0;
 
-  for (const rAxis of [3.5, 14, 28, 42]) {
-    const count = rAxis < 10 ? 4 : 8;
+  for (const rAxis of [3.5, 11, 20, 31, 44]) {
+    const count = rAxis < 10 ? 6 : 12;
     for (let i = 0; i < count; i++) {
       const th = (i / count) * Math.PI * 2;
-      seeds.push([rAxis * Math.sin(th), 0, rAxis * Math.cos(th)]);
+      seeds.push({
+        pos: [rAxis * Math.sin(th), 0, rAxis * Math.cos(th)],
+        pole: i % 2 === 0 ? 1 : -1,
+      });
     }
   }
 
@@ -566,31 +781,54 @@ function buildFourPoleDielectricBundle(): MagneticBundle {
 
     const npX = R_NP_FUNNEL * sx;
     const npZ = R_NP_FUNNEL * cz;
-    seeds.push([npX, 0, npZ]);
-    for (const dr of [-26, 26]) {
-      seeds.push([(R_NP_FUNNEL + dr) * sx, 0, (R_NP_FUNNEL + dr) * cz]);
+    for (const dr of [-34, -18, 0, 18, 34]) {
+      seeds.push({
+        pos: [(R_NP_FUNNEL + dr) * sx, 0, (R_NP_FUNNEL + dr) * cz],
+        pole: seq++ % 2 === 0 ? 1 : -1,
+      });
     }
     for (const side of [-1, 1]) {
-      seeds.push([npX + Math.cos(th0) * side * 26, 0, npZ - Math.sin(th0) * side * 26]);
+      for (const off of [16, 32]) {
+        seeds.push({
+          pos: [npX + Math.cos(th0) * side * off, 0, npZ - Math.sin(th0) * side * off],
+          pole: side > 0 ? 1 : -1,
+        });
+      }
     }
 
     const antX = R_ANT_FUNNEL * sx;
     const antZ = R_ANT_FUNNEL * cz;
-    seeds.push([antX, 0, antZ]);
-    for (const dr of [-55, -24, 24, 58]) {
-      seeds.push([(R_ANT_FUNNEL + dr) * sx, 0, (R_ANT_FUNNEL + dr) * cz]);
+    for (const dr of [-64, -36, -16, 0, 16, 36, 64]) {
+      seeds.push({
+        pos: [(R_ANT_FUNNEL + dr) * sx, 0, (R_ANT_FUNNEL + dr) * cz],
+        pole: seq++ % 2 === 0 ? 1 : -1,
+      });
     }
     for (const side of [-1, 1]) {
-      seeds.push([antX + Math.cos(th0) * side * 44, 0, antZ - Math.sin(th0) * side * 44]);
+      for (const off of [28, 54]) {
+        seeds.push({
+          pos: [antX + Math.cos(th0) * side * off, 0, antZ - Math.sin(th0) * side * off],
+          pole: side > 0 ? 1 : -1,
+        });
+      }
     }
 
-    for (const rMid of [340, 460, 540, 680]) {
-      seeds.push([rMid * sx, 0, rMid * cz]);
+    for (const rMid of [260, 340, 430, 520, 620, 730]) {
+      seeds.push({
+        pos: [rMid * sx, 0, rMid * cz],
+        pole: seq++ % 2 === 0 ? 1 : -1,
+      });
     }
   }
 
   return trace3DStreamlineBundle(
-    fieldVecFourPole3D,
+    (x, y, z, pole) => {
+      const b = fieldVecFourPole3D(x, y, z);
+      // Subtle opposing dielectric funnel curl so North (+1) and South (-1) tubes weave and cross at null zones
+      const rr = Math.hypot(x, z) + 1e-4;
+      const swirl = (0.00055 * pole) / (rr * 0.04 + 1.0);
+      return [b[0] - z * swirl, b[1], b[2] + x * swirl];
+    },
     seeds,
     (x, y, z) => {
       const rr = Math.hypot(x, z);
@@ -598,23 +836,28 @@ function buildFourPoleDielectricBundle(): MagneticBundle {
     },
     2350,
     [2.2, 11.5],
-    9.5,
-    190
+    6.0,
+    190,
+    24
   );
 }
 
 function buildBirkelandHelixBundle(): MagneticBundle {
-  const seeds: Array<[number, number, number]> = [];
-  const azCount = 14;
-  for (const rRing of [14, 34, 95, 195, 330, 560, 740, 1140]) {
-    const n = rRing < 50 ? 10 : azCount;
+  const seeds: Array<{ pos: [number, number, number]; pole: 1 | -1 }> = [];
+  const azCount = 20;
+  for (const rRing of [14, 28, 52, 95, 165, 270, 410, 580, 790, 1140]) {
+    const n = rRing < 50 ? 14 : azCount;
     for (let i = 0; i < n; i++) {
-      const th = (i / n) * Math.PI * 2 + (rRing > 250 ? 0.14 : 0);
-      seeds.push([rRing * Math.sin(th), 0, rRing * Math.cos(th)]);
+      const pole: 1 | -1 = i % 2 === 0 ? 1 : -1;
+      const th = (i / n) * Math.PI * 2 + (rRing > 250 ? 0.12 : 0);
+      seeds.push({
+        pos: [rRing * Math.sin(th), 0, rRing * Math.cos(th)],
+        pole,
+      });
     }
   }
   return trace3DStreamlineBundle(
-    fieldVecBirkelandHelix3D,
+    (x, y, z, pole) => fieldVecBirkelandHelix3D(x, y, z, pole),
     seeds,
     (x, y, z) => {
       const rr = Math.hypot(x, z);
@@ -622,8 +865,9 @@ function buildBirkelandHelixBundle(): MagneticBundle {
     },
     2450,
     [2.4, 13.5],
-    9.5,
-    195
+    5.6,
+    195,
+    24
   );
 }
 
@@ -755,38 +999,56 @@ const CERN_FOUR_POLE_COILS = buildCernFourPoleCoils();
 
 function buildCernMagneticBundle(mode: CernMagneticMode, twistEnabled: boolean): MagneticBundle {
   if (mode === 'oneRing') {
-    const seeds: Array<[number, number, number]> = [];
-    for (const rC of [5, 16, 28, 38]) {
-      const count = rC < 10 ? 4 : 8;
+    const seeds: Array<{ pos: [number, number, number]; pole: 1 | -1 }> = [];
+    let seq = 0;
+    for (const rC of [5, 14, 24, 36]) {
+      const count = rC < 10 ? 6 : 10;
       for (let i = 0; i < count; i++) {
         const th = (i / count) * Math.PI * 2;
-        seeds.push([rC * Math.sin(th), 0, rC * Math.cos(th)]);
+        seeds.push({
+          pos: [rC * Math.sin(th), 0, rC * Math.cos(th)],
+          pole: i % 2 === 0 ? 1 : -1,
+        });
       }
     }
     for (const rOut of [56, 72]) {
-      for (let i = 0; i < 6; i++) {
-        const th = (i / 6) * Math.PI * 2;
-        seeds.push([rOut * Math.sin(th), 0, rOut * Math.cos(th)]);
+      for (let i = 0; i < 8; i++) {
+        const th = (i / 8) * Math.PI * 2;
+        seeds.push({
+          pos: [rOut * Math.sin(th), 0, rOut * Math.cos(th)],
+          pole: i % 2 === 0 ? 1 : -1,
+        });
       }
     }
     for (const d of [58, 72, 84, CERN_NULL_DIST_UNITS - 8, CERN_NULL_DIST_UNITS + 8, 126, 152, 174]) {
       const bx = d * CERN_DIR_U_X;
       const bz = d * CERN_DIR_U_Z;
-      seeds.push([bx, 0, bz]);
+      seeds.push({ pos: [bx, 0, bz], pole: seq++ % 2 === 0 ? 1 : -1 });
       for (const latOff of [-38, -22, -10, 10, 22, 38]) {
-        seeds.push([bx + latOff * CERN_PERP_W_X, 0, bz + latOff * CERN_PERP_W_Z]);
+        seeds.push({
+          pos: [bx + latOff * CERN_PERP_W_X, 0, bz + latOff * CERN_PERP_W_Z],
+          pole: latOff > 0 ? 1 : -1,
+        });
       }
     }
     for (const side of [-1, 1]) {
       const vx = CERN_NULL_X + side * CERN_VORTEX_OFFSET * CERN_PERP_W_X;
       const vz = CERN_NULL_Z + side * CERN_VORTEX_OFFSET * CERN_PERP_W_Z;
-      seeds.push([vx, 5, vz], [vx, -5, vz], [vx + side * 12 * CERN_PERP_W_X, 0, vz + side * 12 * CERN_PERP_W_Z]);
+      const pole: 1 | -1 = side > 0 ? 1 : -1;
+      seeds.push(
+        { pos: [vx, 5, vz], pole },
+        { pos: [vx, -5, vz], pole },
+        { pos: [vx + side * 12 * CERN_PERP_W_X, 0, vz + side * 12 * CERN_PERP_W_Z], pole }
+      );
     }
     for (const rNP of [16, 38, 76]) {
-      const count = rNP < 20 ? 4 : 8;
+      const count = rNP < 20 ? 6 : 10;
       for (let i = 0; i < count; i++) {
         const th = (i / count) * Math.PI * 2;
-        seeds.push([CERN_NP_LOCAL_X + rNP * Math.sin(th), 0, CERN_NP_LOCAL_Z + rNP * Math.cos(th)]);
+        seeds.push({
+          pos: [CERN_NP_LOCAL_X + rNP * Math.sin(th), 0, CERN_NP_LOCAL_Z + rNP * Math.cos(th)],
+          pole: i % 2 === 0 ? 1 : -1,
+        });
       }
     }
 
@@ -801,8 +1063,9 @@ function buildCernMagneticBundle(mode: CernMagneticMode, twistEnabled: boolean):
       },
       390,
       [0.8, 4.2],
-      4.2,
-      54
+      3.5,
+      54,
+      5.5
     );
   }
 
@@ -824,19 +1087,25 @@ function buildCernMagneticBundle(mode: CernMagneticMode, twistEnabled: boolean):
       cernFieldTwoNested,
       seeds,
       (r, y) => Math.min(Math.hypot(r - CERN_R_OUTER, y), Math.hypot(r - CERN_R_INNER, y)),
-      22,
+      26,
       145,
       [0.32, 2.0],
-      3.8,
-      46
+      3.2,
+      46,
+      0.32,
+      4.5
     );
   }
 
-  const seeds: Array<[number, number, number]> = [];
+  const seeds: Array<{ pos: [number, number, number]; pole: 1 | -1 }> = [];
+  let seq = 0;
   for (const rAxis of [1.8, 3.8, 7.5]) {
-    for (let i = 0; i < 6; i++) {
-      const th = (i / 6) * Math.PI * 2;
-      seeds.push([rAxis * Math.sin(th), 0, rAxis * Math.cos(th)]);
+    for (let i = 0; i < 8; i++) {
+      const th = (i / 8) * Math.PI * 2;
+      seeds.push({
+        pos: [rAxis * Math.sin(th), 0, rAxis * Math.cos(th)],
+        pole: i % 2 === 0 ? 1 : -1,
+      });
     }
   }
   for (let k = 0; k < 4; k++) {
@@ -844,12 +1113,18 @@ function buildCernMagneticBundle(mode: CernMagneticMode, twistEnabled: boolean):
     const sx = Math.sin(th0);
     const cz = Math.cos(th0);
     for (const rPt of [14, 22, 30, 39, 44, 53]) {
-      seeds.push([rPt * sx, 0, rPt * cz]);
+      seeds.push({
+        pos: [rPt * sx, 0, rPt * cz],
+        pole: seq++ % 2 === 0 ? 1 : -1,
+      });
     }
     const qx = CERN_QUAD_R * sx;
     const qz = CERN_QUAD_R * cz;
     for (const side of [-1, 1]) {
-      seeds.push([qx + Math.cos(th0) * side * 6.5, 0, qz - Math.sin(th0) * side * 6.5]);
+      seeds.push({
+        pos: [qx + Math.cos(th0) * side * 6.5, 0, qz - Math.sin(th0) * side * 6.5],
+        pole: side > 0 ? 1 : -1,
+      });
     }
   }
 
@@ -862,8 +1137,9 @@ function buildCernMagneticBundle(mode: CernMagneticMode, twistEnabled: boolean):
     },
     130,
     [0.35, 1.8],
-    3.5,
-    42
+    3.1,
+    42,
+    4.5
   );
 }
 
@@ -915,7 +1191,7 @@ export function createMagneticSystem(): MagneticSystem {
     uResolution: { value: new THREE.Vector2(1280, 720) },
   };
 
-  // Screen-space expanded ribbon filament shader so line thickness adjusts smoothly across all WebGL drivers
+  // Screen-space expanded ribbon filament shader: North lines Blue (+dir), South lines Red (-dir), White at intersections
   const lineMaterial = new THREE.ShaderMaterial({
     uniforms: {
       uTime: uniforms.uTime,
@@ -939,12 +1215,14 @@ export function createMagneticSystem(): MagneticSystem {
       attribute float aS;
       attribute float aB;
       attribute float aPol;
-      varying float vS, vB, vPol, vSide, vZoomBoost;
+      attribute float aIntersect;
+      varying float vS, vB, vPol, vSide, vIntersect, vZoomBoost;
       void main() {
         vS = aS;
         vB = aB;
         vPol = aPol;
         vSide = aSide;
+        vIntersect = aIntersect;
 
         float zoomOutT = smoothstep(800.0, 1500.0, uCamDist);
         float farOrbitT = smoothstep(1500.0, 3600.0, uCamDist);
@@ -965,7 +1243,7 @@ export function createMagneticSystem(): MagneticSystem {
         vec2 dir = len > 1e-5 ? delta / len : vec2(1.0, 0.0);
         vec2 perp = vec2(-dir.y, dir.x);
 
-        float pxWidth = max(0.75, mix(1.15, 2.4, aB) * uLineWidth * zoomWidthBoost * (uIsolated > 0.5 ? 1.25 : 1.0));
+        float pxWidth = max(0.75, mix(1.05, 2.25, aB) * uLineWidth * zoomWidthBoost * (uIsolated > 0.5 ? 1.25 : 1.0) * (1.0 + 0.25 * aIntersect));
         vec2 pxScale = (pxWidth * uPixelRatio) / max(uResolution, vec2(1.0));
         clip.xy += vec2(perp.x / max(aspect, 0.1), perp.y) * aSide * pxScale * clip.w;
         gl_Position = clip;
@@ -973,27 +1251,24 @@ export function createMagneticSystem(): MagneticSystem {
     `,
     fragmentShader: `
       uniform float uTime, uDir, uIsolated;
-      varying float vS, vB, vPol, vSide, vZoomBoost;
+      varying float vS, vB, vPol, vSide, vIntersect, vZoomBoost;
       void main() {
-        float pulse = 0.55 + 0.45 * sin(vS * 0.016 - uTime * 2.6 * uDir);
         float p = vPol * uDir;
-        vec3 northBlue = vec3(0.20, 0.68, 1.00);
-        vec3 midNeutral = vec3(0.84, 0.90, 0.98);
-        vec3 southRed = vec3(0.96, 0.25, 0.28);
-        float t = smoothstep(-0.32, 0.32, p);
-        vec3 polColor = mix(southRed, northBlue, t);
-        float midBlend = 1.0 - smoothstep(0.0, 0.22, abs(p));
-        polColor = mix(polColor, midNeutral, midBlend * 0.45);
-        float edgeAA = 1.0 - smoothstep(0.38, 1.0, abs(vSide));
+        float pulse = 0.56 + 0.44 * sin(vS * 0.018 - uTime * 2.8 * p);
+        vec3 northBlue = vec3(0.18, 0.68, 1.00);
+        vec3 southRed = vec3(0.98, 0.24, 0.28);
+        vec3 polColor = p >= 0.0 ? northBlue : southRed;
+        polColor = mix(polColor, vec3(1.0), clamp(vIntersect * 0.92, 0.0, 1.0));
+        float edgeAA = 1.0 - smoothstep(0.36, 1.0, abs(vSide));
         float baseAlpha = mix(0.24, 0.66, vB) * (0.58 + 0.42 * pulse) * edgeAA;
-        float alpha = clamp(baseAlpha * (uIsolated > 0.5 ? 1.22 : 0.82) * (1.0 + 0.36 * vZoomBoost), 0.0, 0.92);
+        float alpha = clamp(baseAlpha * (uIsolated > 0.5 ? 1.24 : 0.84) * (1.0 + 0.36 * vZoomBoost) * (1.0 + 0.35 * vIntersect), 0.0, 0.95);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(polColor, alpha);
       }
     `,
   });
 
-  const makeDotMaterial = (initialTex: THREE.DataTexture) =>
+  const makeDotMaterial = (initialTex: THREE.DataTexture, initialAuxTex: THREE.DataTexture) =>
     new THREE.ShaderMaterial({
       uniforms: {
         uTime: uniforms.uTime,
@@ -1004,12 +1279,14 @@ export function createMagneticSystem(): MagneticSystem {
         uCamDist: uniforms.uCamDist,
         uDotScale: uniforms.uDotScale,
         uCurveTex: { value: initialTex },
+        uAuxTex: { value: initialAuxTex },
       },
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       vertexShader: `
         uniform sampler2D uCurveTex;
+        uniform sampler2D uAuxTex;
         uniform float uTime, uDir, uFlowMode, uIsolated, uPixelRatio, uCamDist, uDotScale;
         attribute float aSeedT;
         attribute float aRow;
@@ -1017,16 +1294,16 @@ export function createMagneticSystem(): MagneticSystem {
         attribute float aSpeed;
         attribute float aStream;
         attribute float aDetail;
-        attribute float aPairFreq;
-        varying float vB, vPol, vEdgeFade, vPulse, vCollide, vDetailGain, vZoomOut;
+        attribute float aIsNode;
+        varying float vB, vPol, vEdgeFade, vPulse, vIntersect, vDetailGain, vZoomOut, vIsNode;
 
-        vec4 sampleCurve(float t, float rowV) {
+        vec4 sampleTex(sampler2D texSampler, float t, float rowV) {
           float s = clamp(t, 0.0, 1.0) * 255.0;
           float i0 = floor(s);
           float i1 = min(255.0, i0 + 1.0);
           float f = s - i0;
-          vec4 p0 = texture2D(uCurveTex, vec2((i0 + 0.5) / 256.0, rowV));
-          vec4 p1 = texture2D(uCurveTex, vec2((i1 + 0.5) / 256.0, rowV));
+          vec4 p0 = texture2D(texSampler, vec2((i0 + 0.5) / 256.0, rowV));
+          vec4 p1 = texture2D(texSampler, vec2((i1 + 0.5) / 256.0, rowV));
           return mix(p0, p1, f);
         }
 
@@ -1034,8 +1311,29 @@ export function createMagneticSystem(): MagneticSystem {
           // Keep dots fine and compact at <=20,000 km (<=1000 units), scaling up cleanly at 30,000+ km (1500+ units)
           float zoomOutT = smoothstep(1050.0, 1750.0, uCamDist);
           float farOrbitT = smoothstep(1750.0, 3600.0, uCamDist);
-          float detailT = smoothstep(820.0, 1480.0, uCamDist);
+          float detailT = smoothstep(780.0, 1450.0, uCamDist);
           vZoomOut = zoomOutT;
+          vIsNode = aIsNode;
+
+          if (aIsNode > 0.5) {
+            // Stationary luminous White Ferrocell node where alternating North & South lines intersect
+            vDetailGain = 1.0;
+            vPol = 0.0;
+            vB = clamp(0.65 + 0.35 * aSpeed, 0.5, 1.0);
+            vEdgeFade = 1.0;
+            vIntersect = 1.0;
+            vPulse = 0.84 + 0.16 * sin(uTime * 3.1 + aSeedT * 12.566);
+
+            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+            float zoomSizeScale = 1.0 + 1.55 * zoomOutT + 1.1 * farOrbitT;
+            float sizeBase = 2350.0 * (uIsolated > 0.5 ? 1.18 : 1.0) * zoomSizeScale * uDotScale;
+            float minPx = max(1.3, (1.5 + 3.1 * zoomOutT + 1.8 * farOrbitT) * uDotScale);
+            float maxPx = max(minPx + 0.6, (uIsolated > 0.5 ? 8.8 : 6.4) * (1.0 + 0.95 * zoomOutT + 0.35 * farOrbitT) * uDotScale);
+            gl_PointSize = clamp((sizeBase * uPixelRatio) / max(-mvPosition.z, 120.0), minPx, maxPx);
+            gl_Position = projectionMatrix * mvPosition;
+            return;
+          }
+
           float detailGain = (aDetail > 0.5 && uIsolated < 0.5) ? detailT : 1.0;
           if (detailGain < 0.03) {
             gl_PointSize = 0.0;
@@ -1047,9 +1345,8 @@ export function createMagneticSystem(): MagneticSystem {
           float dirStream = uDir * aStream;
           float t;
           float polSign;
-          float phaseShift;
           if (uFlowMode < 0.5) {
-            phaseShift = uTime * 0.24 * aSpeed;
+            float phaseShift = uTime * 0.24 * aSpeed;
             t = fract(aSeedT + phaseShift * dirStream);
             polSign = dirStream;
             vPulse = 0.78 + 0.22 * sin(t * 18.84955 - uTime * 3.4 * dirStream);
@@ -1058,57 +1355,56 @@ export function createMagneticSystem(): MagneticSystem {
             float osc = sin(uTime * omega);
             float vel = cos(uTime * omega);
             float amp = clamp(0.16 * aSpeed, 0.06, 0.26);
-            phaseShift = amp * osc;
-            t = fract(aSeedT + phaseShift * dirStream);
+            t = fract(aSeedT + amp * osc * dirStream);
             polSign = dirStream * vel;
             vPulse = 0.68 + 0.32 * abs(vel);
           }
 
-          float pairFreq = aPairFreq * (uIsolated > 0.5 || detailT > 0.5 ? 0.5 : 0.25);
-          float crossWave = abs(sin(3.14159265 * pairFreq * abs(phaseShift)));
-          vCollide = pow(crossWave, 6.0);
-
-          vec4 cur = sampleCurve(t, aRow);
+          vec4 cur = sampleTex(uCurveTex, t, aRow);
+          vec4 aux = sampleTex(uAuxTex, t, aRow);
+          vIntersect = clamp(aux.r, 0.0, 1.0);
           vPol = clamp(polSign, -1.0, 1.0);
           vB = cur.a;
           vEdgeFade = aClosed > 0.5 ? 1.0 : smoothstep(0.0, 0.07, t) * (1.0 - smoothstep(0.93, 1.0, t));
 
           vec4 mvPosition = modelViewMatrix * vec4(cur.xyz, 1.0);
           float zoomSizeScale = 1.0 + 1.65 * zoomOutT + 1.15 * farOrbitT;
-          float sizeBase = mix(1350.0, 2450.0, cur.a)
+          float sizeBase = mix(1300.0, 2350.0, cur.a)
             * (uIsolated > 0.5 ? 1.15 : 1.0)
-            * (1.0 + 0.34 * vCollide)
+            * (1.0 + 0.42 * vIntersect)
             * zoomSizeScale
             * uDotScale;
-          float minPx = max(0.75, (1.05 + 2.8 * zoomOutT + 1.8 * farOrbitT) * uDotScale);
-          float maxPx = max(minPx + 0.5, (uIsolated > 0.5 ? 7.2 : 4.8) * (1.0 + 1.05 * zoomOutT + 0.35 * farOrbitT) * (1.0 + 0.25 * vCollide) * uDotScale);
+          float minPx = max(0.75, (1.0 + 2.7 * zoomOutT + 1.7 * farOrbitT) * uDotScale);
+          float maxPx = max(minPx + 0.5, (uIsolated > 0.5 ? 7.0 : 4.6) * (1.0 + 1.05 * zoomOutT + 0.35 * farOrbitT) * (1.0 + 0.32 * vIntersect) * uDotScale);
           gl_PointSize = clamp((sizeBase * uPixelRatio) / max(-mvPosition.z, 120.0), minPx, maxPx);
           gl_Position = projectionMatrix * mvPosition;
         }
       `,
       fragmentShader: `
         uniform float uIsolated;
-        varying float vB, vPol, vEdgeFade, vPulse, vCollide, vDetailGain, vZoomOut;
+        varying float vB, vPol, vEdgeFade, vPulse, vIntersect, vDetailGain, vZoomOut, vIsNode;
         void main() {
           vec2 c = gl_PointCoord - 0.5;
           float r = length(c) * 2.0;
           if (r > 1.0) discard;
 
-          float core = exp(-r * r * 4.4);
-          float halo = smoothstep(1.0, 0.12, r) * 0.58;
+          float core = exp(-r * r * 4.6);
+          float halo = smoothstep(1.0, 0.12, r) * 0.56;
           float shape = max(core, halo);
 
-          vec3 northBlue = vec3(0.20, 0.74, 1.00);
-          vec3 midSilver = vec3(0.90, 0.95, 1.00);
-          vec3 southRed = vec3(1.00, 0.26, 0.32);
+          vec3 polColor;
+          if (vIsNode > 0.5) {
+            polColor = vec3(1.0, 0.99, 1.0);
+          } else {
+            vec3 northBlue = vec3(0.18, 0.72, 1.00);
+            vec3 southRed = vec3(1.00, 0.24, 0.30);
+            polColor = vPol >= 0.0 ? northBlue : southRed;
+            // Dots turn pure bright White right where North & South pole curves intersect
+            polColor = mix(polColor, vec3(1.0), clamp(vIntersect * 0.96 + core * 0.25, 0.0, 1.0));
+          }
 
-          float t = smoothstep(-0.35, 0.35, vPol);
-          vec3 polColor = mix(southRed, northBlue, t);
-          float midBlend = 1.0 - smoothstep(0.0, 0.22, abs(vPol));
-          polColor = mix(polColor, midSilver, midBlend * 0.45);
-          polColor = mix(polColor, vec3(1.0), clamp(vCollide * 0.92 + core * 0.40, 0.0, 1.0));
-
-          float alpha = shape * vEdgeFade * vDetailGain * mix(0.48, 0.98, vB) * vPulse * (uIsolated > 0.5 ? 1.0 : 0.90) * (1.0 + 0.16 * vZoomOut);
+          float alpha = shape * vEdgeFade * vDetailGain * mix(0.46, 0.98, vB) * vPulse * (uIsolated > 0.5 ? 1.0 : 0.90) * (1.0 + 0.16 * vZoomOut);
+          if (vIsNode > 0.5) alpha = clamp(alpha * 1.15, 0.0, 1.0);
           alpha = clamp(alpha, 0.0, 1.0);
           if (alpha < 0.02) discard;
           gl_FragColor = vec4(polColor, alpha);
@@ -1216,34 +1512,56 @@ export function createMagneticSystem(): MagneticSystem {
     let built: MagneticBundle;
     if (preset === 'twoRing') {
       const seeds: Array<[number, number]> = [
-        [8, 0],
-        [24, 0],
-        [40, 0],
-        ...geoSeries(14, 420, 7).map((d): [number, number] => [A2 + d, 0]),
-        ...geoSeries(28, 460, 10).map((d): [number, number] => [A1 - d, 0]),
-        ...geoSeries(30, 880, 10).map((d): [number, number] => [A1 + d, 0]),
+        [7, 0],
+        [18, 0],
+        [32, 0],
+        [45, 0],
+        ...geoSeries(14, 420, 9).map((d): [number, number] => [A2 + d, 0]),
+        ...geoSeries(26, 460, 12).map((d): [number, number] => [A1 - d, 0]),
+        ...geoSeries(28, 900, 12).map((d): [number, number] => [A1 + d, 0]),
       ];
-      built = buildAxisymmetricMagneticBundle(fieldVecTwoRing, seeds, (r, y) =>
-        Math.min(Math.hypot(r - A1, y), Math.hypot(r - A2, y))
+      built = buildAxisymmetricMagneticBundle(
+        fieldVecTwoRing,
+        seeds,
+        (r, y) => Math.min(Math.hypot(r - A1, y), Math.hypot(r - A2, y)),
+        30,
+        2350,
+        [1.5, 16],
+        6.2,
+        190,
+        0.26,
+        24
       );
     } else if (preset === 'equatorRing') {
       const seeds: Array<[number, number]> = [
-        [20, 0],
-        [65, 0],
-        [130, 0],
-        [220, 0],
-        [320, 0],
-        [410, 0],
-        [455, 0],
-        [545, 0],
-        [595, 0],
-        [680, 0],
-        [790, 0],
-        [930, 0],
-        [1120, 0],
+        [18, 0],
+        [48, 0],
+        [90, 0],
+        [145, 0],
+        [210, 0],
+        [285, 0],
+        [360, 0],
+        [415, 0],
+        [458, 0],
+        [542, 0],
+        [588, 0],
+        [660, 0],
+        [755, 0],
+        [875, 0],
+        [1025, 0],
+        [1210, 0],
       ];
-      built = buildAxisymmetricMagneticBundle(fieldVecEquatorRing, seeds, (r, y) =>
-        Math.hypot(r - REQ, y)
+      built = buildAxisymmetricMagneticBundle(
+        fieldVecEquatorRing,
+        seeds,
+        (r, y) => Math.hypot(r - REQ, y),
+        30,
+        2350,
+        [1.5, 16],
+        6.2,
+        190,
+        0.28,
+        24
       );
     } else if (preset === 'planeOfInertia') {
       // Big Apple hyperboloid-torus silhouette centered right on Flat Disk y = 0 Plane of Inertia
@@ -1251,9 +1569,9 @@ export function createMagneticSystem(): MagneticSystem {
         [6, 0],
         [14, 0],
         [24, 0],
-        ...geoSeries(14, 410, 8).map((d): [number, number] => [APPLE_CORE_R + d, 0]),
-        ...geoSeries(28, 610, 11).map((d): [number, number] => [APPLE_OUTER_R - d, 0]),
-        ...geoSeries(36, 980, 9).map((d): [number, number] => [APPLE_OUTER_R + d, 0]),
+        ...geoSeries(14, 410, 9).map((d): [number, number] => [APPLE_CORE_R + d, 0]),
+        ...geoSeries(26, 610, 12).map((d): [number, number] => [APPLE_OUTER_R - d, 0]),
+        ...geoSeries(34, 980, 10).map((d): [number, number] => [APPLE_OUTER_R + d, 0]),
         // Diagonal waist flare seeds emphasizing the apple core pinch at y = 0
         [185, 85],
         [185, -85],
@@ -1272,27 +1590,29 @@ export function createMagneticSystem(): MagneticSystem {
         32,
         2900,
         [1.8, 18],
-        9.0,
-        215
+        6.0,
+        215,
+        0.34,
+        24
       );
     } else if (preset === 'doubleTorusCell') {
       const seeds: Array<[number, number]> = [
-        [14, 0],
-        [30, 0],
-        [75, 0],
-        [120, 0],
-        [165, 0],
-        [255, 0],
-        [325, 0],
-        [410, 0],
-        [490, 0],
-        [595, 0],
-        [690, 0],
-        [810, 0],
-        [920, 0],
-        [1060, 0],
-        [1220, 0],
-        [1420, 0],
+        [12, 0],
+        [28, 0],
+        [70, 0],
+        [115, 0],
+        [160, 0],
+        [250, 0],
+        [315, 0],
+        [390, 0],
+        [465, 0],
+        [590, 0],
+        [680, 0],
+        [785, 0],
+        [890, 0],
+        [1055, 0],
+        [1190, 0],
+        [1360, 0],
       ];
       built = buildAxisymmetricMagneticBundle(
         fieldVecDoubleTorusCell,
@@ -1304,11 +1624,13 @@ export function createMagneticSystem(): MagneticSystem {
             Math.hypot(r - FERRO_MID_R, y),
             Math.hypot(r - FERRO_RIM_R, y)
           ),
-        28,
+        36,
         2500,
         [1.6, 15],
-        9.2,
-        195
+        5.5,
+        195,
+        0.58,
+        24
       );
     } else if (preset === 'birkelandHelix') {
       built = buildBirkelandHelixBundle();
@@ -1323,7 +1645,7 @@ export function createMagneticSystem(): MagneticSystem {
   let currentPreset: MagneticPresetId = 'twoRing';
   let currentFlowMode: MagneticFlowMode = 'dc';
   const initGlobalBundle = getBundleForPreset('twoRing');
-  const globalDotMaterial = makeDotMaterial(initGlobalBundle.tex);
+  const globalDotMaterial = makeDotMaterial(initGlobalBundle.tex, initGlobalBundle.auxTex);
   const fieldDots = new THREE.Points(initGlobalBundle.dotGeo, globalDotMaterial);
   fieldDots.frustumCulled = false;
 
@@ -1409,7 +1731,7 @@ export function createMagneticSystem(): MagneticSystem {
   };
 
   const initCernBundle = getCernBundle(currentCernMode, currentCernTwist);
-  const cernDotMaterial = makeDotMaterial(initCernBundle.tex);
+  const cernDotMaterial = makeDotMaterial(initCernBundle.tex, initCernBundle.auxTex);
   const cernFieldDots = new THREE.Points(initCernBundle.dotGeo, cernDotMaterial);
   cernFieldDots.frustumCulled = false;
 
@@ -1447,6 +1769,7 @@ export function createMagneticSystem(): MagneticSystem {
       fieldDots.geometry = bundle.dotGeo;
       fieldLines.geometry = bundle.lineGeo;
       globalDotMaterial.uniforms.uCurveTex.value = bundle.tex;
+      globalDotMaterial.uniforms.uAuxTex.value = bundle.auxTex;
       syncRingVisibility(preset);
     },
     getPreset: () => currentPreset,
@@ -1473,6 +1796,7 @@ export function createMagneticSystem(): MagneticSystem {
       cernFieldDots.geometry = bundle.dotGeo;
       cernFieldLines.geometry = bundle.lineGeo;
       cernDotMaterial.uniforms.uCurveTex.value = bundle.tex;
+      cernDotMaterial.uniforms.uAuxTex.value = bundle.auxTex;
       syncCernRings(m, currentCernTwist);
     },
     getCernMode: () => currentCernMode,
@@ -1484,6 +1808,7 @@ export function createMagneticSystem(): MagneticSystem {
         cernFieldDots.geometry = bundle.dotGeo;
         cernFieldLines.geometry = bundle.lineGeo;
         cernDotMaterial.uniforms.uCurveTex.value = bundle.tex;
+        cernDotMaterial.uniforms.uAuxTex.value = bundle.auxTex;
       }
       syncCernRings(currentCernMode, enabled);
     },
@@ -1494,11 +1819,13 @@ export function createMagneticSystem(): MagneticSystem {
         b.dotGeo.dispose();
         b.lineGeo.dispose();
         b.tex.dispose();
+        b.auxTex.dispose();
       });
       Object.values(cachedCernBundles).forEach((b) => {
         b.dotGeo.dispose();
         b.lineGeo.dispose();
         b.tex.dispose();
+        b.auxTex.dispose();
       });
       globalDotMaterial.dispose();
       cernDotMaterial.dispose();

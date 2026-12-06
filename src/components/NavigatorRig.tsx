@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Cloud,
   Compass,
+  Magnet,
   Minus,
   Mountain,
   Plane,
@@ -21,7 +22,13 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { useSwipeAway } from '../hooks/useSwipeAway';
-import { FlipAxis } from '../types/earth';
+import {
+  FlipAxis,
+  LayerToggles,
+  MagneticFlowMode,
+  MagneticPresetId,
+  TerrainMode,
+} from '../types/earth';
 
 interface NavigatorRigProps {
   visible: boolean;
@@ -38,6 +45,16 @@ interface NavigatorRigProps {
   camDist: number;
   camRotDeg: number;
   eyeView: boolean;
+  mode: TerrainMode;
+  magnetismEnabled: boolean;
+  magneticPreset: MagneticPresetId;
+  magneticFlowMode: MagneticFlowMode;
+  polarityDir: number;
+  magDotScale: number;
+  magLineWidth: number;
+  auroraIntensity: number;
+  cernActive: boolean;
+  layers: LayerToggles;
   onHidePanel: () => void;
   onShowPanel: () => void;
   onToggleMinimize: () => void;
@@ -55,11 +72,30 @@ interface NavigatorRigProps {
   onRotateStep: (deltaDeg: number) => void;
   onResetTop: () => void;
   onVirtualKey: (code: string, down: boolean) => void;
+  onSetMode: (m: TerrainMode) => void;
+  onSetMagnetismEnabled: (en: boolean) => void;
+  onSetMagneticPreset: (p: MagneticPresetId) => void;
+  onSetMagneticFlowMode: (fm: MagneticFlowMode) => void;
+  onReversePolarity: () => void;
+  onSetMagDotScale: (s: number) => void;
+  onSetMagLineWidth: (w: number) => void;
+  onSetAuroraIntensity: (v: number) => void;
+  onSetCernActive: (active: boolean) => void;
+  onSetLayer: <K extends keyof LayerToggles>(key: K, val: LayerToggles[K]) => void;
 }
 
 const MIN_DIST = 15;
 const MAX_DIST = 4500;
 const LOG_SPAN = Math.log(MAX_DIST / MIN_DIST);
+
+const MAG_PRESETS: Array<{ id: MagneticPresetId; label: string }> = [
+  { id: 'twoRing', label: '2 Rings' },
+  { id: 'equatorRing', label: '1 Equator' },
+  { id: 'fourPoleDielectric', label: '4×90° Funnel' },
+  { id: 'planeOfInertia', label: 'Big Apple' },
+  { id: 'birkelandHelix', label: 'Birkeland Helix' },
+  { id: 'doubleTorusCell', label: 'Ferrocell 8-Lobe' },
+];
 
 export const NavigatorRig: React.FC<NavigatorRigProps> = ({
   visible,
@@ -76,6 +112,16 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
   camDist,
   camRotDeg,
   eyeView,
+  mode,
+  magnetismEnabled,
+  magneticPreset,
+  magneticFlowMode,
+  polarityDir,
+  magDotScale,
+  magLineWidth,
+  auroraIntensity,
+  cernActive,
+  layers,
   onHidePanel,
   onShowPanel,
   onToggleMinimize,
@@ -93,7 +139,18 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
   onRotateStep,
   onResetTop,
   onVirtualKey,
+  onSetMode,
+  onSetMagnetismEnabled,
+  onSetMagneticPreset,
+  onSetMagneticFlowMode,
+  onReversePolarity,
+  onSetMagDotScale,
+  onSetMagLineWidth,
+  onSetAuroraIntensity,
+  onSetCernActive,
+  onSetLayer,
 }) => {
+  const [navTab, setNavTab] = useState<'nav' | 'magnetism'>('nav');
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [fastShift, setFastShift] = useState(false);
 
@@ -230,8 +287,271 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
         </div>
       </div>
 
-      {/* Multi-Fold Controls Stacked One Below the Other */}
+      {/* Navigator Sub-Tabs + Multi-Fold Controls */}
       {!minimized && (
+        <>
+          <div className="grid grid-cols-2 border-b border-slate-700/60 bg-slate-900/40">
+            <button
+              type="button"
+              onClick={(e) => {
+                setNavTab('nav');
+                (e.currentTarget as HTMLElement).blur();
+              }}
+              className={`py-1.5 text-[11px] font-semibold inline-flex items-center justify-center gap-1 border-b-2 transition-colors cursor-pointer ${
+                navTab === 'nav'
+                  ? 'border-sky-400 text-sky-200 bg-sky-500/10'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Compass className="w-3 h-3" />
+              Nav
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                setNavTab('magnetism');
+                (e.currentTarget as HTMLElement).blur();
+              }}
+              className={`py-1.5 text-[11px] font-semibold inline-flex items-center justify-center gap-1 border-b-2 transition-colors cursor-pointer ${
+                navTab === 'magnetism'
+                  ? 'border-cyan-400 text-cyan-200 bg-cyan-500/12'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Magnet className="w-3 h-3" />
+              Magnetism
+            </button>
+          </div>
+
+          {navTab === 'magnetism' ? (
+            <div className="divide-y divide-slate-700/50">
+              {/* Polarity & Master State */}
+              <div className="px-3 py-2 space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] text-slate-300">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-sky-400 inline-block" />
+                    N (+1)
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-rose-400 inline-block" />
+                    S (−1)
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-white font-medium">
+                    <span className="w-2 h-2 rounded-full bg-white inline-block" />
+                    Cross Node
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      onSetMagnetismEnabled(!magnetismEnabled);
+                      (e.currentTarget as HTMLElement).blur();
+                    }}
+                    className={`px-2 py-1 rounded border text-[10.5px] font-medium cursor-pointer ${
+                      magnetismEnabled
+                        ? 'bg-sky-600/35 border-sky-400 text-sky-100'
+                        : 'bg-rose-900/50 border-rose-500/60 text-rose-200'
+                    }`}
+                  >
+                    {magnetismEnabled ? 'Mag: ON' : 'Mag: OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      onReversePolarity();
+                      (e.currentTarget as HTMLElement).blur();
+                    }}
+                    className="px-2 py-1 rounded border bg-slate-800/80 border-slate-600/50 text-[10.5px] font-medium text-amber-200 hover:border-amber-400 cursor-pointer"
+                  >
+                    {polarityDir > 0 ? 'Flip: N → S' : 'Flip: S → N'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      onSetMagneticFlowMode('dc');
+                      (e.currentTarget as HTMLElement).blur();
+                    }}
+                    className={`px-2 py-1 rounded border text-[10.5px] font-medium cursor-pointer ${
+                      magneticFlowMode === 'dc'
+                        ? 'bg-cyan-600/35 border-cyan-400 text-cyan-100'
+                        : 'bg-slate-800/75 border-slate-600/50 text-slate-300'
+                    }`}
+                  >
+                    DC Flow
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      onSetMagneticFlowMode('ac');
+                      (e.currentTarget as HTMLElement).blur();
+                    }}
+                    className={`px-2 py-1 rounded border text-[10.5px] font-medium cursor-pointer ${
+                      magneticFlowMode === 'ac'
+                        ? 'bg-amber-600/35 border-amber-400 text-amber-100'
+                        : 'bg-slate-800/75 border-slate-600/50 text-slate-300'
+                    }`}
+                  >
+                    AC Osc Up-Dn
+                  </button>
+                </div>
+              </div>
+
+              {/* Field Geometry Presets */}
+              <div className="px-3 py-2 space-y-1.5">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-sky-300">
+                  Field Geometry
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {MAG_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={(e) => {
+                        if (!magnetismEnabled) onSetMagnetismEnabled(true);
+                        onSetMagneticPreset(p.id);
+                        (e.currentTarget as HTMLElement).blur();
+                      }}
+                      className={`px-1.5 py-1 rounded border text-[10px] font-medium truncate cursor-pointer ${
+                        magneticPreset === p.id
+                          ? 'bg-sky-600/75 border-sky-300 text-white'
+                          : 'bg-slate-800/75 border-slate-600/45 text-slate-300 hover:border-sky-400'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Layer Checkboxes */}
+              <div className="px-3 py-2 space-y-1">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-300 mb-1">
+                  Field Layers
+                </div>
+                {(
+                  [
+                    ['magDots', 'Moving Pole Dots'],
+                    ['magLines', 'N/S Field Lines'],
+                    ['magRings', 'Ring Magnet Sources'],
+                    ['aurora', 'Arctic Northern Lights'],
+                    ['seaDots', 'Sea Depth Dots'],
+                    ['seaLines', 'Sea Depth Lines'],
+                  ] as Array<[keyof LayerToggles, string]>
+                ).map(([k, lbl]) => (
+                  <label
+                    key={k}
+                    className="flex items-center justify-between gap-2 px-1.5 py-0.5 rounded hover:bg-slate-800/70 cursor-pointer select-none"
+                  >
+                    <span className="text-[11px] text-slate-200">{lbl}</span>
+                    <input
+                      type="checkbox"
+                      checked={layers[k]}
+                      onChange={(e) => onSetLayer(k, e.target.checked)}
+                      className="accent-sky-400 cursor-pointer"
+                    />
+                  </label>
+                ))}
+              </div>
+
+              {/* Thickness & Aurora Sliders */}
+              <div className="px-3 py-2 space-y-2">
+                <div>
+                  <div className="flex justify-between text-[10.5px] text-slate-300">
+                    <span>Dot Size / Nodes</span>
+                    <span className="font-mono-tabular text-sky-300">{magDotScale.toFixed(2)}×</span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Navigator Magnetic Dot Size Slider"
+                    min={0.3}
+                    max={2.5}
+                    step={0.05}
+                    value={magDotScale}
+                    onChange={(e) => {
+                      if (!layers.magDots) onSetLayer('magDots', true);
+                      onSetMagDotScale(Number(e.target.value));
+                    }}
+                    onPointerUp={(e) => (e.currentTarget as HTMLElement).blur()}
+                    className="w-full h-1.5 accent-sky-400 cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-[10.5px] text-slate-300">
+                    <span>Line Thickness</span>
+                    <span className="font-mono-tabular text-indigo-300">{magLineWidth.toFixed(1)}×</span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Navigator Magnetic Line Width Slider"
+                    min={0.4}
+                    max={3.5}
+                    step={0.1}
+                    value={magLineWidth}
+                    onChange={(e) => {
+                      if (!layers.magLines) onSetLayer('magLines', true);
+                      onSetMagLineWidth(Number(e.target.value));
+                    }}
+                    onPointerUp={(e) => (e.currentTarget as HTMLElement).blur()}
+                    className="w-full h-1.5 accent-indigo-400 cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-[10.5px] text-slate-300">
+                    <span>Arctic Aurora Glow</span>
+                    <span className="font-mono-tabular text-emerald-300">{Math.round(auroraIntensity * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Navigator Aurora Intensity Slider"
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    value={auroraIntensity}
+                    onChange={(e) => onSetAuroraIntensity(Number(e.target.value))}
+                    onPointerUp={(e) => (e.currentTarget as HTMLElement).blur()}
+                    className="w-full h-1.5 accent-emerald-400 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              {/* Quick Modes: Mag Only + CERN LHC */}
+              <div className="px-3 py-2 grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    onSetMode(mode === 'magneticOnly' ? 'terrain' : 'magneticOnly');
+                    (e.currentTarget as HTMLElement).blur();
+                  }}
+                  className={`px-2 py-1 rounded border text-[10.5px] font-medium cursor-pointer ${
+                    mode === 'magneticOnly'
+                      ? 'bg-indigo-600/80 border-indigo-300 text-white'
+                      : 'bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-indigo-400'
+                  }`}
+                >
+                  {mode === 'magneticOnly' ? 'Show Earth' : 'Mag Only'}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    onSetCernActive(!cernActive);
+                    (e.currentTarget as HTMLElement).blur();
+                  }}
+                  className={`px-2 py-1 rounded border text-[10.5px] font-medium cursor-pointer ${
+                    cernActive
+                      ? 'bg-amber-600/75 border-amber-300 text-white'
+                      : 'bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-amber-400'
+                  }`}
+                >
+                  {cernActive ? 'CERN: ON' : 'CERN LHC'}
+                </button>
+              </div>
+            </div>
+          ) : (
         <div className="divide-y divide-slate-700/50">
           {/* Fold 1 (Above Zoom): Vertical Exaggeration & Lighthouse Eye Height Sliders */}
           <div className="px-3 py-2 space-y-2">
@@ -652,6 +972,8 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
             </div>
           </div>
         </div>
+          )}
+        </>
       )}
     </section>
   );

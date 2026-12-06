@@ -43,7 +43,7 @@ const INITIAL_SNAPSHOT: EngineSnapshot = {
   speedValue: '1',
   simTimeMs: Date.now(),
   dayOfYear: 1,
-  exaggeration: 500,
+  exaggeration: 101,
   bandStep: 500,
   agl: 0,
   meshDetail: 1024,
@@ -106,7 +106,7 @@ const INITIAL_SNAPSHOT: EngineSnapshot = {
     secondSunCusp: false,
     altitudeSlice: true,
     faceted: false,
-    wireframe: false,
+    wireframe: true,
     navRig: true,
   },
   ruler: {
@@ -529,7 +529,7 @@ export default function App() {
         />
       )}
 
-      {/* Collapsible Multi-Fold Compass Navigator Rig (Exaggeration/Eye Height, Zoom, 360° Flip Disk, Disk Rotation, WASD Pad, Sun/Flights/Weather Toggles) */}
+      {/* Collapsible Multi-Fold Compass Navigator Rig (Nav + Magnetism Tabs) */}
       <NavigatorRig
         visible={snap.layers.navRig && navRigOpen}
         minimized={navRigMinimized}
@@ -545,6 +545,16 @@ export default function App() {
         camDist={snap.camDist}
         camRotDeg={snap.camRotDeg}
         eyeView={snap.eyeView}
+        mode={snap.mode}
+        magnetismEnabled={snap.magnetismEnabled}
+        magneticPreset={snap.magneticPreset}
+        magneticFlowMode={snap.magneticFlowMode}
+        polarityDir={snap.polarityDir}
+        magDotScale={snap.magDotScale}
+        magLineWidth={snap.magLineWidth}
+        auroraIntensity={snap.auroraIntensity}
+        cernActive={snap.cernActive}
+        layers={snap.layers}
         onHidePanel={() => setNavRigOpen(false)}
         onShowPanel={() => {
           engineRef.current?.setLayer('navRig', true);
@@ -565,6 +575,35 @@ export default function App() {
         onRotateStep={(deg) => engineRef.current?.rotateByDeg(deg)}
         onResetTop={() => engineRef.current?.setCameraPresetView('top')}
         onVirtualKey={(code, down) => engineRef.current?.setVirtualKey(code, down)}
+        onSetMode={(m) => {
+          if (m === 'lidarXray') setLidarCardOpen(true);
+          if (m === 'weather') {
+            setWeatherPanelOpen(true);
+            setFlightHudOpen(false);
+          }
+          engineRef.current?.setMode(m);
+        }}
+        onSetMagnetismEnabled={(en) => engineRef.current?.setMagnetismEnabled(en)}
+        onSetMagneticPreset={(p) => engineRef.current?.setMagneticPreset(p)}
+        onSetMagneticFlowMode={(fm) => engineRef.current?.setMagneticFlowMode(fm)}
+        onReversePolarity={() => engineRef.current?.reversePolarity()}
+        onSetMagDotScale={(s) => engineRef.current?.setMagDotScale(s)}
+        onSetMagLineWidth={(w) => engineRef.current?.setMagLineWidth(w)}
+        onSetAuroraIntensity={(v) => engineRef.current?.setAuroraIntensity(v)}
+        onSetCernActive={(en) => engineRef.current?.setCernActive(en)}
+        onSetLayer={(k: keyof LayerToggles, val) => {
+          engineRef.current?.setLayer(k, val);
+          if (k === 'navRig') setNavRigOpen(Boolean(val));
+          if (k === 'flightRoutes') setFlightHudOpen(Boolean(val));
+          if (k === 'weatherClouds') {
+            if (val) {
+              setWeatherPanelOpen(true);
+              if (snap.weather.status === 'idle') engineRef.current?.refreshWeather();
+            } else {
+              setWeatherPanelOpen(false);
+            }
+          }
+        }}
       />
 
       {/* Prominent Floating Sun Travel & Multi-Year Celestial Timeline Bar */}
@@ -622,6 +661,7 @@ export default function App() {
           }
           engineRef.current?.setMode(m);
         }}
+        onSetExaggeration={(v) => engineRef.current?.setExaggeration(v)}
         onSetMagnetismEnabled={(en) => engineRef.current?.setMagnetismEnabled(en)}
         onSetMagDotScale={(s) => engineRef.current?.setMagDotScale(s)}
         onSetMagLineWidth={(w) => engineRef.current?.setMagLineWidth(w)}

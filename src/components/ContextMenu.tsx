@@ -38,6 +38,7 @@ interface ContextMenuProps {
   onUndoWaypoint: () => void;
   onClearRuler: () => void;
   onSetMode: (mode: TerrainMode) => void;
+  onSetExaggeration: (v: number) => void;
   onSetMagnetismEnabled: (enabled: boolean) => void;
   onSetMagDotScale: (scale: number) => void;
   onSetMagLineWidth: (width: number) => void;
@@ -81,6 +82,7 @@ const MAGNETISM_CHECKBOX_LAYERS: Array<[keyof LayerToggles, string]> = [
 ];
 
 const SURFACE_LAYERS: Array<[keyof LayerToggles, string]> = [
+  ['wireframe', 'Terrain Wireframe'],
   ['water', 'Water Surface'],
   ['flatOceans', 'Flat Oceans'],
   ['seasonalSnow', 'Seasonal Snow'],
@@ -103,7 +105,6 @@ const LABELS_AND_OPTICS_LAYERS: Array<[keyof LayerToggles, string]> = [
   ['legend', 'Dynamic Elevation Legend'],
   ['navRig', 'Compass Navigator Rig'],
   ['faceted', 'Faceted Low-Poly Mesh'],
-  ['wireframe', 'Terrain Wireframe'],
 ];
 
 export const ContextMenu: React.FC<ContextMenuProps> = ({
@@ -121,6 +122,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onUndoWaypoint,
   onClearRuler,
   onSetMode,
+  onSetExaggeration,
   onSetMagnetismEnabled,
   onSetMagDotScale,
   onSetMagLineWidth,
@@ -141,10 +143,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 }) => {
   const ref = useRef<HTMLDivElement>(null);
   const [openSections, setOpenSections] = useState<Record<SectionKey, boolean>>({
-    modes: true,
+    modes: false,
     liveOverlays: true,
     magnetism: true,
-    surface: false,
+    surface: true,
     labelsAndOptics: false,
     celestialNav: false,
   });
@@ -505,7 +507,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         )}
       </div>
 
-      {/* Dropdown 4: Surface, Water, Grid & History Map */}
+      {/* Dropdown 4: Surface, Wireframe, Exaggeration & History Map */}
       <div className="px-3 py-1.5 border-b border-slate-400/15">
         <button
           type="button"
@@ -514,14 +516,37 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         >
           <span className="inline-flex items-center gap-1.5 font-semibold">
             <Layers className="w-3.5 h-3.5" />
-            Surface &amp; Projection Layers
+            Terrain, Wireframe &amp; Relief
           </span>
           <span className="inline-flex items-center gap-1 text-[10px] font-mono-tabular text-emerald-300">
-            {countActive(SURFACE_LAYERS)}/{SURFACE_LAYERS.length}
+            {countActive(SURFACE_LAYERS)}/{SURFACE_LAYERS.length} · {snap.exaggeration}×
             {openSections.surface ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
           </span>
         </button>
-        {openSections.surface && renderCheckboxGrid(SURFACE_LAYERS)}
+        {openSections.surface && (
+          <div className="space-y-1.5 mt-1">
+            <div
+              className="px-2 py-1.5 rounded bg-slate-800/60 border border-slate-700/50"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <div className="flex justify-between text-[10.5px] text-slate-200 mb-0.5">
+                <span>Vertical Exaggeration</span>
+                <span className="font-mono-tabular text-amber-300 font-semibold">{snap.exaggeration}×</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Vertical Exaggeration Slider"
+                min={10}
+                max={500}
+                step={1}
+                value={snap.exaggeration}
+                onChange={(e) => onSetExaggeration(Number(e.target.value))}
+                className="w-full h-1.5 accent-amber-400 cursor-pointer"
+              />
+            </div>
+            {renderCheckboxGrid(SURFACE_LAYERS)}
+          </div>
+        )}
       </div>
 
       {/* Dropdown 5: Celestial, Optics, Map Labels & Mesh */}

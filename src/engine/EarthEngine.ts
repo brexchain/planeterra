@@ -536,7 +536,7 @@ export class EarthEngine {
   private gK = 0;
   private gY = 0;
   private gDirty = true;
-  private exDisk = 500;
+  private exDisk = 101;
   private exGlobe = 60;
   private eyeView = false;
   private eyeZoom = 0;
@@ -581,7 +581,7 @@ export class EarthEngine {
     secondSunCusp: false,
     altitudeSlice: true,
     faceted: false,
-    wireframe: false,
+    wireframe: true,
     navRig: true,
   };
 
@@ -728,7 +728,7 @@ export class EarthEngine {
       uYoff: { value: 0 },
       uTex: { value: null },
       uN: { value: 2 },
-      uHS: { value: 500 / M_PER_UNIT },
+      uHS: { value: 101 / M_PER_UNIT },
       uCell: { value: 1 },
       uSun: { value: new THREE.Vector2() },
       uMoon: { value: new THREE.Vector2() },
@@ -1267,7 +1267,7 @@ export class EarthEngine {
       this.loaded = true;
       this.setMode('terrain');
       this.setObserver(6.865, 45.833, 4808);
-      this.setExaggeration(500);
+      this.setExaggeration(101);
       if (!this.isSoftwareGl) {
         this.renderer.compile(this.scene, this.camera);
       }
@@ -2451,6 +2451,9 @@ export class EarthEngine {
       this.camera.near = 0.25;
       this.goal = null;
       this.stopRide();
+      this.obs.agl = 1000;
+      this.obs.bonus = 0;
+      this.applyObserver();
       if (this.mode === 'lidarXray') {
         this.ensureLidarPatchForObserver();
       }
