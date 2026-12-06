@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { X } from 'lucide-react';
 import { DISK_RAD, lonLatToPlaneXY, RAD_DEG } from '../engine/astronomy';
 import { EngineSnapshot } from '../types/earth';
 
@@ -6,6 +7,8 @@ interface CompassAndLegendProps {
   snap: EngineSnapshot;
   cupSun: { az: number; alt: number };
   getMinimapCanvas: () => HTMLCanvasElement | null;
+  onCloseCoffeeCup: () => void;
+  onCloseLegend: () => void;
 }
 
 const IR_PALETTE = [
@@ -22,6 +25,8 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
   snap,
   cupSun,
   getMinimapCanvas,
+  onCloseCoffeeCup,
+  onCloseLegend,
 }) => {
   const cupCanvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -49,7 +54,7 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
     // Header: Title + Date & Day of Year
     cc.fillStyle = '#e2ecf8';
     cc.font = '600 11.5px Plus Jakarta Sans, system-ui, sans-serif';
-    cc.fillText('Coffee-Cup Caustic (2nd "Sun")', 12, 17);
+    cc.fillText('Coffee-Cup Caustic', 12, 17);
 
     cc.fillStyle = '#fcd34d';
     cc.font = '500 11px JetBrains Mono, monospace';
@@ -201,18 +206,51 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
         </div>
       </div>
 
-      {/* Coffee-cup caustic canvas with date, day of year & transparent flat Earth minimap */}
+      {/* Coffee-cup caustic canvas with date, day of year & transparent flat Earth minimap + Red X */}
       {snap.layers.coffeeCup && (
-        <canvas
-          ref={cupCanvasRef}
-          width={240}
-          height={276}
-          className="fixed right-4 bottom-32 z-10 rounded-xl border border-slate-400/25 shadow-xl pointer-events-none"
-        />
+        <div
+          className="fixed right-4 bottom-32 z-10 pointer-events-auto"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            title="Close Coffee-Cup Caustic"
+            aria-label="Close Coffee-Cup Caustic"
+            onClick={(e) => {
+              onCloseCoffeeCup();
+              (e.currentTarget as HTMLElement).blur();
+            }}
+            className="absolute top-1.5 right-1.5 z-10 p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors shadow"
+          >
+            <X className="w-3 h-3" />
+          </button>
+          <canvas
+            ref={cupCanvasRef}
+            width={240}
+            height={276}
+            className="rounded-xl border border-slate-400/25 shadow-xl block"
+          />
+        </div>
       )}
 
       {/* Dynamic Legend */}
-      <div className="hidden xl:block fixed right-4 bottom-3 z-10 w-[236px] bg-[#0a1120]/70 border border-slate-400/20 rounded-xl px-3 py-2.5 text-xs shadow-xl pointer-events-none">
+      {snap.layers.legend && (
+        <div
+          className="hidden xl:block fixed right-4 bottom-3 z-10 w-[236px] bg-[#0a1120]/74 backdrop-blur-sm border border-slate-400/20 rounded-xl px-3 py-2.5 text-xs shadow-xl pointer-events-auto"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            title="Close Legend"
+            aria-label="Close Legend"
+            onClick={(e) => {
+              onCloseLegend();
+              (e.currentTarget as HTMLElement).blur();
+            }}
+            className="absolute top-1.5 right-1.5 p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
+          >
+            <X className="w-3 h-3" />
+          </button>
         {snap.mode === 'terrain' && (
           <>
             <div className="font-semibold text-slate-100">Elevation / Depth</div>
@@ -302,7 +340,7 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
 
         {snap.mode === 'bathymetry' && (
           <>
-            <div className="font-semibold text-slate-100">Sea Depths (Bathymetry)</div>
+            <div className="font-semibold text-slate-100 pr-6">Sea Depths (Bathymetry)</div>
             <div
               className="h-3 rounded my-1.5"
               style={{
@@ -315,15 +353,16 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
               <span>−5.5 km</span>
               <span>0 m</span>
             </div>
-            <div className="text-[10.5px] text-slate-400 mt-0.5">
-              500 m depth contours · surface water hidden
+            <div className="text-[10.5px] text-cyan-300/90 mt-1">
+              Dots: <span className="text-sky-400">Blue</span> ↔ <span className="text-rose-400">Red</span> opposing ·{' '}
+              <span className="text-white font-semibold">White</span> on intersect
             </div>
           </>
         )}
 
         {snap.mode === 'reliefSlope' && (
           <>
-            <div className="font-semibold text-slate-100">Tectonic Slope & Relief</div>
+            <div className="font-semibold text-slate-100 pr-6">Tectonic Slope &amp; Relief</div>
             <div
               className="h-3 rounded my-1.5"
               style={{
@@ -341,16 +380,16 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
 
         {snap.mode === 'magneticOnly' && (
           <div className="space-y-1.5">
-            <div className="font-semibold text-slate-100">Magnetic Field Only</div>
+            <div className="font-semibold text-slate-100 pr-6">Magnetic Field Only</div>
             <div
               className="h-2.5 rounded"
               style={{
-                background: 'linear-gradient(90deg, #38bdf8 0%, #cbd5e1 50%, #ef4444 100%)',
+                background: 'linear-gradient(90deg, #38bdf8 0%, #ffffff 50%, #ef4444 100%)',
               }}
             />
             <div className="flex justify-between text-[11px] font-mono-tabular">
               <span className="text-sky-400">North (+)</span>
-              <span className="text-slate-300">Null</span>
+              <span className="text-white">Collide</span>
               <span className="text-rose-400">South (−)</span>
             </div>
             <div className="text-[11px] text-slate-400">
@@ -359,14 +398,65 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
                 ? '2-Ring Coaxial'
                 : snap.magneticPreset === 'equatorRing'
                   ? 'Single Equator Ring'
-                  : '4-Magnet 90° Funnel'}
+                  : snap.magneticPreset === 'planeOfInertia'
+                    ? 'Big Apple · Plane of Inertia'
+                    : snap.magneticPreset === 'birkelandHelix'
+                      ? 'Birkeland Vortex Helix'
+                      : snap.magneticPreset === 'doubleTorusCell'
+                        ? 'Dual Ferrocell 8-Lobe'
+                        : '4-Magnet 90° Funnel'}
             </div>
             <div className="text-[10.5px] text-cyan-300/90">
-              Dots: {snap.magneticFlowMode === 'dc' ? 'DC Toroidal Stream' : 'AC Up/Down Oscillation'}
+              {snap.magneticFlowMode === 'dc' ? 'DC Toroidal' : 'AC Oscillating'} · Dots {snap.magDotScale.toFixed(1)}× · Lines {snap.magLineWidth.toFixed(1)}×
+            </div>
+            {snap.layers.aurora && (
+              <div className="text-[10.5px] text-emerald-300/90">
+                Aurora Oval: {snap.auroraMinLatDeg}°N–{snap.auroraMaxLatDeg}°N
+              </div>
+            )}
+          </div>
+        )}
+
+        {snap.mode === 'weather' && (
+          <div className="space-y-1.5">
+            <div className="font-semibold text-cyan-200 pr-6">Live Clouds &amp; Wind</div>
+            <div className="space-y-1 text-[10.5px] text-slate-300">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-1.5 rounded-sm bg-slate-100 inline-block" />
+                  High Cirrus (Ci)
+                </span>
+                <span className="font-mono-tabular text-slate-400">7–12 km</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-2 rounded-sm bg-slate-300 inline-block" />
+                  Mid Altostratus (As)
+                </span>
+                <span className="font-mono-tabular text-slate-400">2.8–5.8 km</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-2.5 rounded-full bg-white inline-block" />
+                  Low Cumulus / Stratus
+                </span>
+                <span className="font-mono-tabular text-slate-400">0.5–2.9 km</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-2.5 rounded-sm bg-amber-300 inline-block" />
+                  Cumulonimbus (Cb)
+                </span>
+                <span className="font-mono-tabular text-slate-400">1–12.4 km</span>
+              </div>
+            </div>
+            <div className="text-[10.5px] text-sky-300/90 pt-0.5 border-t border-slate-700/50">
+              Blue shafts = Light Rain · White shafts = Snow · Cyan arrows = Wind vector
             </div>
           </div>
         )}
-      </div>
+        </div>
+      )}
     </>
   );
 };

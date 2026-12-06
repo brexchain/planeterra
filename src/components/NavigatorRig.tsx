@@ -6,16 +6,18 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronLeft,
-  ChevronRight,
   ChevronUp,
+  Cloud,
   Compass,
   Minus,
   Mountain,
+  Plane,
   Plus,
   RefreshCw,
   RotateCcw,
   RotateCw,
   Sun,
+  X,
   ZoomIn,
 } from 'lucide-react';
 import { useSwipeAway } from '../hooks/useSwipeAway';
@@ -25,6 +27,8 @@ interface NavigatorRigProps {
   visible: boolean;
   minimized: boolean;
   sunBarVisible: boolean;
+  flightHudOpen: boolean;
+  weatherPanelOpen: boolean;
   exaggeration: number;
   agl: number;
   flipped: boolean;
@@ -38,6 +42,8 @@ interface NavigatorRigProps {
   onShowPanel: () => void;
   onToggleMinimize: () => void;
   onToggleSunBar: () => void;
+  onToggleFlightHud: () => void;
+  onToggleWeatherPanel: () => void;
   onSetExaggeration: (v: number) => void;
   onSetAgl: (v: number) => void;
   onSetDiskFlipDeg: (deg: number) => void;
@@ -59,6 +65,8 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
   visible,
   minimized,
   sunBarVisible,
+  flightHudOpen,
+  weatherPanelOpen,
   exaggeration,
   agl,
   flipped,
@@ -72,6 +80,8 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
   onShowPanel,
   onToggleMinimize,
   onToggleSunBar,
+  onToggleFlightHud,
+  onToggleWeatherPanel,
   onSetExaggeration,
   onSetAgl,
   onSetDiskFlipDeg,
@@ -153,7 +163,7 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
 
   const normFlipDeg = ((flipDeg % 360) + 360) % 360;
   const flipFaceLabel = globeMode
-    ? 'Globe lock'
+    ? 'Glober lock'
     : normFlipDeg > 90 && normFlipDeg < 270
       ? 'Underside'
       : normFlipDeg === 90 || normFlipDeg === 270
@@ -207,14 +217,15 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
           </button>
           <button
             type="button"
-            title="Slide Navigator off to the side (or swipe right)"
+            title="Close Navigator panel (or swipe right)"
+            aria-label="Close Navigator panel"
             onClick={(e) => {
               onHidePanel();
               (e.currentTarget as HTMLElement).blur();
             }}
-            className="inline-flex items-center px-1 py-0.5 rounded bg-slate-800 border border-slate-600/50 text-[10.5px] text-slate-300 hover:text-white hover:border-sky-400 cursor-pointer"
+            className="inline-flex items-center p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
           >
-            <ChevronRight className="w-3.5 h-3.5" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
@@ -316,7 +327,7 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
                 Flip Plate
               </span>
               <span className="font-mono-tabular text-[10.5px] text-indigo-300">
-                {globeMode ? 'Globe lock' : `${normFlipDeg}° · ${flipFaceLabel}`}
+                {globeMode ? 'Glober lock' : `${normFlipDeg}° · ${flipFaceLabel}`}
               </span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -577,26 +588,68 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
             </div>
           </div>
 
-          {/* Fold Below Pan/WASD Pad: Recall / Toggle Bottom Sun Travel Bar */}
-          <div className="px-3 py-2 flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-200">
-              <Sun className="w-3 h-3 text-amber-300" />
-              Sun Travel Bar
-            </span>
-            <button
-              type="button"
-              onClick={(e) => {
-                onToggleSunBar();
-                (e.currentTarget as HTMLElement).blur();
-              }}
-              className={`px-2 py-0.5 rounded border text-[10.5px] font-medium cursor-pointer transition-colors ${
-                sunBarVisible
-                  ? 'bg-amber-500/20 border-amber-400/70 text-amber-200 hover:bg-amber-500/30'
-                  : 'bg-sky-600/80 border-sky-400 text-white hover:bg-sky-500'
-              }`}
-            >
-              {sunBarVisible ? 'Hide' : 'Show'}
-            </button>
+          {/* Fold Below Pan/WASD Pad: Recall / Toggle Bottom Sun Travel Bar & Flight Cockpit HUD */}
+          <div className="px-3 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-200">
+                <Sun className="w-3 h-3 text-amber-300" />
+                Sun Travel Bar
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleSunBar();
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className={`px-2 py-0.5 rounded border text-[10.5px] font-medium cursor-pointer transition-colors ${
+                  sunBarVisible
+                    ? 'bg-amber-500/20 border-amber-400/70 text-amber-200 hover:bg-amber-500/30'
+                    : 'bg-sky-600/80 border-sky-400 text-white hover:bg-sky-500'
+                }`}
+              >
+                {sunBarVisible ? 'Hide' : 'Show'}
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-200">
+                <Plane className="w-3 h-3 text-sky-300" />
+                Flights &amp; Cockpit
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleFlightHud();
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className={`px-2 py-0.5 rounded border text-[10.5px] font-medium cursor-pointer transition-colors ${
+                  flightHudOpen
+                    ? 'bg-sky-500/25 border-sky-400 text-sky-100 hover:bg-sky-500/35'
+                    : 'bg-sky-600/80 border-sky-400 text-white hover:bg-sky-500'
+                }`}
+              >
+                {flightHudOpen ? 'Hide' : 'Open'}
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-200">
+                <Cloud className="w-3 h-3 text-cyan-300" />
+                Weather &amp; Clouds
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleWeatherPanel();
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className={`px-2 py-0.5 rounded border text-[10.5px] font-medium cursor-pointer transition-colors ${
+                  weatherPanelOpen
+                    ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100 hover:bg-cyan-500/35'
+                    : 'bg-cyan-600/80 border-cyan-400 text-white hover:bg-cyan-500'
+                }`}
+              >
+                {weatherPanelOpen ? 'Hide' : 'Open'}
+              </button>
+            </div>
           </div>
         </div>
       )}

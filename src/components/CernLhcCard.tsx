@@ -35,7 +35,7 @@ export const CernLhcCard: React.FC<CernLhcCardProps> = ({
 
   return (
     <aside
-      className={`fixed top-[134px] z-20 w-[308px] bg-[#0a1120]/74 border border-sky-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[134px] z-20 w-[308px] bg-[#0a1120]/76 backdrop-blur-sm border border-sky-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
         navRigVisible ? 'right-[264px]' : 'right-4'
       }`}
       onPointerDown={(e) => e.stopPropagation()}
@@ -55,12 +55,13 @@ export const CernLhcCard: React.FC<CernLhcCardProps> = ({
         </div>
         <button
           type="button"
-          title="Hide CERN LHC Magnetic Ring"
+          title="Close CERN LHC Magnetic Ring"
+          aria-label="Close CERN LHC Magnetic Ring"
           onClick={(e) => {
             onHideCern();
             blurOnDone(e);
           }}
-          className="p-1 rounded-md bg-slate-800/80 border border-slate-600/50 text-slate-300 hover:text-white hover:border-slate-400 cursor-pointer"
+          className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
         >
           <X className="w-3.5 h-3.5" />
         </button>

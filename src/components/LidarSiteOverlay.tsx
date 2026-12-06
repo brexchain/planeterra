@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Eye, Layers, ScanLine } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Eye, Layers, ScanLine, X } from 'lucide-react';
 import { LIDAR_ARCHAEOLOGY_SITES, LidarArchaeologySite } from '../data/lidarSites';
 import { fetchNasaLidarTileScan, NasaLidarTileResult } from '../engine/nasaLidarScan';
 
@@ -11,6 +11,7 @@ interface LidarSiteOverlayProps {
   navRigVisible: boolean;
   onSelectSite: (siteId: string) => void;
   onToggleEyeView: () => void;
+  onClose: () => void;
 }
 
 export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
@@ -21,6 +22,7 @@ export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
   navRigVisible,
   onSelectSite,
   onToggleEyeView,
+  onClose,
 }) => {
   const terrainCanvasRef = useRef<HTMLCanvasElement>(null);
   const [scan, setScan] = useState<NasaLidarTileResult | null>(null);
@@ -190,23 +192,37 @@ export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
                 {activeSite.region} · {activeSite.surveyYear}
               </div>
             </div>
-            {!globeMode && (
+            <div className="flex items-center gap-1 shrink-0">
+              {!globeMode && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    onToggleEyeView();
+                    (e.currentTarget as HTMLElement).blur();
+                  }}
+                  className={`px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer inline-flex items-center gap-1 ${
+                    eyeView
+                      ? 'bg-emerald-600/90 text-white border-emerald-400'
+                      : 'bg-slate-800/80 text-teal-200 border-teal-500/45 hover:border-teal-300'
+                  }`}
+                >
+                  <Eye className="w-3 h-3" />
+                  {eyeView ? 'Orbit' : 'Eye'}
+                </button>
+              )}
               <button
                 type="button"
+                title="Close LiDAR Scan Overlay"
+                aria-label="Close LiDAR Scan Overlay"
                 onClick={(e) => {
-                  onToggleEyeView();
+                  onClose();
                   (e.currentTarget as HTMLElement).blur();
                 }}
-                className={`px-2 py-1 rounded-md border text-[11px] font-medium shrink-0 cursor-pointer inline-flex items-center gap-1 ${
-                  eyeView
-                    ? 'bg-emerald-600/90 text-white border-emerald-400'
-                    : 'bg-slate-800/80 text-teal-200 border-teal-500/45 hover:border-teal-300'
-                }`}
+                className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
               >
-                <Eye className="w-3 h-3" />
-                {eyeView ? 'Orbit' : 'Eye View'}
+                <X className="w-3.5 h-3.5" />
               </button>
-            )}
+            </div>
           </div>
 
           {/* Oblique 3D Bare-Earth LiDAR Profile Canvas */}
@@ -288,9 +304,23 @@ export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
         </>
       ) : (
         <div className="space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-teal-200">
-            <ScanLine className="w-3.5 h-3.5 text-teal-400" />
-            LiDAR Eye View · Select a Discovery Site
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-teal-200">
+              <ScanLine className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+              <span>LiDAR Eye View · Select a Discovery Site</span>
+            </div>
+            <button
+              type="button"
+              title="Close LiDAR Overlay"
+              aria-label="Close LiDAR Overlay"
+              onClick={(e) => {
+                onClose();
+                (e.currentTarget as HTMLElement).blur();
+              }}
+              className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
           <p className="text-[11px] text-slate-300 leading-snug">
             Pick an archaeological LiDAR site below to stay in Eye View, inspect its 3D bare-earth relief, and see what was discovered beneath vegetation:

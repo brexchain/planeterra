@@ -145,15 +145,17 @@ export function morphPos(
   gY: number,
   out = new THREE.Vector3()
 ): THREE.Vector3 {
+  const safeH = Number.isFinite(hh) ? hh : 0;
+  const safeS = Number.isFinite(s) ? s : 0;
   const hx = Math.sin(lon * RAD_DEG);
   const hz = Math.cos(lon * RAD_DEG);
-  const th = gK * s;
-  const horiz = gK < 1e-5 ? s : Math.sin(th) / gK;
+  const th = gK * safeS;
+  const horiz = gK < 1e-5 ? safeS : Math.sin(th) / gK;
   const vert = gK < 1e-5 ? 0 : (Math.cos(th) - 1) / gK;
   return out.set(
-    horiz * hx + Math.sin(th) * hx * hh,
-    vert + gY + Math.cos(th) * hh,
-    horiz * hz + Math.sin(th) * hz * hh
+    horiz * hx + Math.sin(th) * hx * safeH,
+    vert + gY + Math.cos(th) * safeH,
+    horiz * hz + Math.sin(th) * hz * safeH
   );
 }
 

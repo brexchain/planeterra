@@ -274,6 +274,8 @@ export const ImpressumModal: React.FC<ImpressumModalProps> = ({ open, onClose })
                   <strong>no API keys, user accounts, cookies, or authentication credentials</strong>.
                   All elevation and bathymetry tile requests to AWS Open Data (
                   <code className="font-mono-tabular text-emerald-200">elevation-tiles-prod</code>)
+                  and live global weather &amp; cloud requests to Open-Meteo (
+                  <code className="font-mono-tabular text-emerald-200">api.open-meteo.com</code>)
                   are unauthenticated public CORS <code className="font-mono-tabular">GET</code>{' '}
                   requests.
                 </p>

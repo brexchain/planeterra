@@ -80,4 +80,15 @@ html, body, #root {
   font-weight: 500;
   cursor: pointer;
 }
+.map-label.wx {
+  color: #e0f2fe;
+  font-weight: 500;
+  cursor: pointer;
+  background: rgba(10, 17, 32, 0.56);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 9.5px;
+}
+
 

@@ -10,6 +10,7 @@ import {
   EclipseEntry,
   EngineSnapshot,
   FlipAxis,
+  HistoricalMapId,
   LayerToggles,
   MagneticFlowMode,
   MagneticPresetId,
@@ -43,8 +44,14 @@ import {
   SUN_RADIUS,
   TILE_Z,
 } from './astronomy';
+import { createAuroraSystem, AuroraSystem, getAuroraLatRange } from './aurora';
+import { createBathymetryFlowSystem, BathymetryFlowSystem } from './bathymetryFlow';
+import { createDisasterSystem, DisasterSystem } from './disasters';
+import { createFlightSystem, FlightSystem } from './flightRoutes';
+import { buildHistoricalMapTexture } from './historicalMaps';
 import { createLeuchtturm, LeuchtturmHandle } from './lighthouse';
 import { createMagneticSystem, MagneticSystem } from './magnetism';
+import { createWeatherSystem, WeatherSystem } from './weatherClouds';
 
 interface LabelItem {
   entry: PlaceEntry;
@@ -96,8 +103,8 @@ void main() {
 
 const TERRAIN_FRAG = `
 precision highp float;
-uniform sampler2D uTex;
-uniform float uN, uHS, uCell, uMoonK, uGrat, uDN, uMode, uLOS, uObsAlt, uBand, uFacet, uSnow, uDecLag, uFlatOcean;
+uniform sampler2D uTex, uHistTex;
+uniform float uN, uHS, uCell, uMoonK, uGrat, uDN, uMode, uLOS, uObsAlt, uBand, uFacet, uSnow, uDecLag, uFlatOcean, uHistAlpha;
 uniform vec2 uSun, uMoon, uObsUv;
 varying vec2 vUv;
 varying float vH;
@@ -314,6 +321,12 @@ void main() {
     }
   }
 
+  if (uHistAlpha > 0.01) {
+    vec4 histSample = texture2D(uHistTex, vUv);
+    // Blend historical parchment onto terrain before final relief & day/night multiply so 3D topography stays legible
+    col = mix(col, histSample.rgb, clamp(uHistAlpha * histSample.a, 0.0, 1.0));
+  }
+
   float la = radians(lat);
   float lo = radians(lonD);
   float sa = sin(la) * sin(uSun.x) + cos(la) * cos(uSun.x) * cos(lo - uSun.y);
@@ -420,6 +433,8 @@ export class EarthEngine {
     uSnow: { value: number };
     uDecLag: { value: number };
     uFlatOcean: { value: number };
+    uHistTex: { value: THREE.Texture | null };
+    uHistAlpha: { value: number };
   };
 
   private terrainMat: THREE.ShaderMaterial;
@@ -427,6 +442,8 @@ export class EarthEngine {
   private mesh: THREE.Mesh | null = null;
   private wire: THREE.Mesh | null = null;
   private heightTex: THREE.DataTexture | null = null;
+  private historyTexCache: Partial<Record<HistoricalMapId, THREE.CanvasTexture>> = {};
+  private historyFallbackTex: THREE.DataTexture;
   private minimapCanvas: HTMLCanvasElement | null = null;
 
   // High-resolution NASA LiDAR bare-earth local 3D terrain patch & label
@@ -463,11 +480,27 @@ export class EarthEngine {
   private cuspLabelEl: HTMLDivElement;
 
   private magSystem: MagneticSystem;
+  private auroraSystem: AuroraSystem;
+  private bathymetryFlow: BathymetryFlowSystem;
+  private flightSystem: FlightSystem;
+  private weatherSystem: WeatherSystem;
+  private disasterSystem: DisasterSystem;
+  private skyDome: THREE.Mesh;
+  private skyUniforms: {
+    uSunDir: { value: THREE.Vector3 };
+    uUp: { value: THREE.Vector3 };
+    uDayFactor: { value: number };
+    uOpacity: { value: number };
+  };
+  private sceneFog: THREE.FogExp2;
+  private wxLabelEls: Map<string, HTMLDivElement> = new Map();
   private cernActive = false;
   private cernMode: CernMagneticMode = 'oneRing';
   private cernVortexTwist = true;
   private cernLabelEl: HTMLDivElement;
   private leuchtturm: LeuchtturmHandle;
+  private cockpitYaw = 0;
+  private cockpitPitch = -0.22;
 
   // Distance ruler 3D objects
   private rulerGroup: THREE.Group;
@@ -486,6 +519,8 @@ export class EarthEngine {
   private errorText: string | null = null;
   private mode: TerrainMode = 'terrain';
   private magneticPreset: MagneticPresetId = 'twoRing';
+  private historyMapId: HistoricalMapId = 'gleason1892';
+  private historyMapOpacity = 0.78;
   private flipDeg = 0;
   private flipFromDeg = 0;
   private flipTargetDeg = 0;
@@ -529,8 +564,17 @@ export class EarthEngine {
     trenchLabels: true,
     lidarLabels: true,
     geoLabels: true,
-    magLines: true,
+    magLines: false,
+    magDots: true,
     magRings: true,
+    seaDots: true,
+    seaLines: false,
+    flightRoutes: false,
+    weatherClouds: false,
+    disasters: false,
+    historyMap: false,
+    aurora: true,
+    legend: true,
     seasonalSnow: true,
     sunTrack: true,
     coffeeCup: false,
@@ -586,6 +630,70 @@ export class EarthEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = null;
+    this.sceneFog = new THREE.FogExp2(0x4f7eb8, 0);
+    this.scene.fog = this.sceneFog;
+
+    this.skyUniforms = {
+      uSunDir: { value: new THREE.Vector3(0.4, 0.5, 0.7).normalize() },
+      uUp: { value: new THREE.Vector3(0, 1, 0) },
+      uDayFactor: { value: 0.85 },
+      uOpacity: { value: 0 },
+    };
+    const skyMat = new THREE.ShaderMaterial({
+      uniforms: this.skyUniforms,
+      side: THREE.BackSide,
+      depthWrite: false,
+      depthTest: false,
+      transparent: true,
+      fog: false,
+      vertexShader: `
+        varying vec3 vWorldDir;
+        void main() {
+          vWorldDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uSunDir, uUp;
+        uniform float uDayFactor, uOpacity;
+        varying vec3 vWorldDir;
+        void main() {
+          if (uOpacity < 0.01) discard;
+          vec3 d = normalize(vWorldDir);
+          float h = dot(d, normalize(uUp));
+          float horizBand = exp(-max(h, 0.0) * 5.2);
+          float belowFade = smoothstep(-0.32, 0.04, h);
+
+          // Day / Golden Twilight / Night sky palette
+          vec3 dayZenith = vec3(0.08, 0.28, 0.62);
+          vec3 dayHorizon = vec3(0.56, 0.78, 0.96);
+          vec3 twiZenith = vec3(0.09, 0.14, 0.34);
+          vec3 twiHorizon = vec3(0.88, 0.48, 0.24);
+          vec3 nightZenith = vec3(0.015, 0.025, 0.065);
+          vec3 nightHorizon = vec3(0.06, 0.11, 0.22);
+
+          float tDay = smoothstep(0.32, 0.85, uDayFactor);
+          float tTwi = smoothstep(0.02, 0.38, uDayFactor) * (1.0 - smoothstep(0.42, 0.82, uDayFactor));
+
+          vec3 zen = mix(nightZenith, dayZenith, tDay);
+          zen = mix(zen, twiZenith, tTwi);
+          vec3 hor = mix(nightHorizon, dayHorizon, tDay);
+          hor = mix(hor, twiHorizon, tTwi);
+
+          vec3 col = mix(zen, hor, horizBand);
+          // Warm solar forward-scatter glow in sky direction
+          float sunDot = max(0.0, dot(d, normalize(uSunDir)));
+          col += vec3(1.0, 0.72, 0.38) * pow(sunDot, 10.0) * (0.28 + 0.55 * tTwi);
+          col += vec3(1.0, 0.92, 0.76) * pow(sunDot, 64.0) * (0.45 * tDay + 0.4 * tTwi);
+
+          gl_FragColor = vec4(col, uOpacity * belowFade);
+        }
+      `,
+    });
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(24000, 40, 24), skyMat);
+    this.skyDome.renderOrder = -60;
+    this.skyDome.frustumCulled = false;
+    this.scene.add(this.skyDome);
 
     // Studio environment + balanced warm/cool lighting for the 3D warm-stone Leuchtturm
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -612,6 +720,9 @@ export class EarthEngine {
     this.disk = new THREE.Group();
     this.scene.add(this.disk);
 
+    this.historyFallbackTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+    this.historyFallbackTex.needsUpdate = true;
+
     this.uniforms = {
       uK: { value: 0 },
       uYoff: { value: 0 },
@@ -633,6 +744,8 @@ export class EarthEngine {
       uSnow: { value: 1 },
       uDecLag: { value: 0 },
       uFlatOcean: { value: 0 },
+      uHistTex: { value: this.historyFallbackTex },
+      uHistAlpha: { value: 0 },
     };
 
     this.terrainMat = new THREE.ShaderMaterial({
@@ -860,8 +973,36 @@ export class EarthEngine {
 
     // Magnetic system (toroidal flowing polarity dots + rings + CERN LHC engine)
     this.magSystem = createMagneticSystem();
-    this.magSystem.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
-    this.disk.add(this.magSystem.ringGroup, this.magSystem.fieldLines, this.magSystem.cernGroup);
+    const initPixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
+    this.magSystem.uniforms.uPixelRatio.value = initPixelRatio;
+    this.magSystem.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+    this.disk.add(
+      this.magSystem.ringGroup,
+      this.magSystem.fieldLines,
+      this.magSystem.fieldDots,
+      this.magSystem.cernGroup
+    );
+
+    // Northern Lights (Arctic Aurora Borealis curtains synced with magnetic dot polarity & collisions)
+    this.auroraSystem = createAuroraSystem();
+    this.disk.add(this.auroraSystem.group);
+
+    // Sea Depths flowing trench & abyssal basin dots/lines (counter-flowing Red/Blue, White on collision)
+    this.bathymetryFlow = createBathymetryFlowSystem((lon, lat) => this.hAt(lon, lat));
+    this.bathymetryFlow.uniforms.uPixelRatio.value = initPixelRatio;
+    this.disk.add(this.bathymetryFlow.dots, this.bathymetryFlow.lines);
+
+    // Far-distance commercial flight routes, aircrafts & Cockpit View
+    this.flightSystem = createFlightSystem((lon, lat) => this.hAt(lon, lat));
+    this.disk.add(this.flightSystem.group);
+
+    // Real-time 3D clouds (Cumulus, Cumulonimbus, Stratus, Cirrus), wind advection & rain/snow
+    this.weatherSystem = createWeatherSystem(() => this.emitSnapshot());
+    this.disk.add(this.weatherSystem.group);
+
+    // Live World Disasters (USGS Earthquakes, Active Volcanoes & Pacific Ring of Fire)
+    this.disasterSystem = createDisasterSystem(() => this.emitSnapshot());
+    this.disk.add(this.disasterSystem.group);
 
     this.cernLabelEl = document.createElement('div');
     this.cernLabelEl.className = 'map-label mag';
@@ -950,6 +1091,21 @@ export class EarthEngine {
       this.pointerDownPos = null;
       if (dist > 4) return;
 
+      // Check 3D Disaster symbols first when active
+      if (this.layers.disasters) {
+        this.ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+        this.raycaster.setFromCamera(this.ndc, this.camera);
+        this.disk.updateMatrixWorld();
+        const dHits = this.raycaster.intersectObjects(this.disasterSystem.getInteractiveMeshes(), false);
+        if (dHits.length > 0) {
+          const dId = dHits[0].object.userData?.disasterId as string | undefined;
+          if (dId) {
+            this.selectDisaster(dId, false);
+            return;
+          }
+        }
+      }
+
       const hit = this.raycastTerrain(e.clientX, e.clientY);
       if (!hit) return;
 
@@ -985,6 +1141,9 @@ export class EarthEngine {
       if (this.eyeView && (e.buttons & 1)) {
         this.yaw -= e.movementX * 0.003;
         this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * 0.003, -1.5, 1.5);
+      } else if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView && (e.buttons & 1)) {
+        this.cockpitYaw = THREE.MathUtils.clamp(this.cockpitYaw - e.movementX * 0.0035, -1.65, 1.65);
+        this.cockpitPitch = THREE.MathUtils.clamp(this.cockpitPitch - e.movementY * 0.0035, -1.25, 0.72);
       }
     };
 
@@ -1008,6 +1167,9 @@ export class EarthEngine {
             this.camera.updateProjectionMatrix();
           }
         }
+      } else if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+        this.camera.fov = THREE.MathUtils.clamp(this.camera.fov + e.deltaY * 0.04, 28, 82);
+        this.camera.updateProjectionMatrix();
       }
     };
 
@@ -1049,6 +1211,11 @@ export class EarthEngine {
     };
 
     const onResize = () => {
+      const pr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
+      this.renderer.setPixelRatio(pr);
+      this.magSystem.uniforms.uPixelRatio.value = pr;
+      this.magSystem.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+      this.bathymetryFlow.uniforms.uPixelRatio.value = pr;
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
@@ -1239,18 +1406,24 @@ export class EarthEngine {
   }
 
   private hAt(lon: number, lat: number): number {
+    if (this.N < 2 || this.H.length < this.N * this.N) return 0;
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return 0;
     const [x, y] = lonLatToPlaneXY(lon, lat);
     const col = Math.round(((x / DISK_RAD + 1) / 2) * (this.N - 1));
     const row = Math.round(((y / DISK_RAD + 1) / 2) * (this.N - 1));
     const c = THREE.MathUtils.clamp(col, 0, this.N - 1);
     const r = THREE.MathUtils.clamp(row, 0, this.N - 1);
-    return this.H[r * this.N + c];
+    const v = this.H[r * this.N + c];
+    return Number.isFinite(v) ? v : 0;
   }
 
   private hUV(u: number, v: number): number {
+    if (this.N < 2 || this.H.length < this.N * this.N) return 0;
+    if (!Number.isFinite(u) || !Number.isFinite(v)) return 0;
     const c = Math.round(THREE.MathUtils.clamp(u, 0, 1) * (this.N - 1));
     const r = Math.round(THREE.MathUtils.clamp(v, 0, 1) * (this.N - 1));
-    return this.H[r * this.N + c];
+    const val = this.H[r * this.N + c];
+    return Number.isFinite(val) ? val : 0;
   }
 
   private effectiveH(h: number): number {
@@ -1316,8 +1489,33 @@ export class EarthEngine {
     }
     this.wire.visible = this.layers.wireframe;
     this.buildMinimapCanvas();
+    this.invalidateHistoryTextures();
+    this.syncHistoryOverlay();
+    this.bathymetryFlow.rebuildDepths((lon, lat) => this.hAt(lon, lat));
+    this.flightSystem.invalidateArcs();
     this.refreshLabels();
     this.rebuildRulerGeometry();
+  }
+
+  private invalidateHistoryTextures() {
+    (Object.values(this.historyTexCache) as THREE.CanvasTexture[]).forEach((t) => t.dispose());
+    this.historyTexCache = {};
+  }
+
+  private syncHistoryOverlay() {
+    if (!this.layers.historyMap || this.mode === 'magneticOnly') {
+      this.uniforms.uHistAlpha.value = 0;
+      return;
+    }
+    let tex = this.historyTexCache[this.historyMapId];
+    if (!tex) {
+      tex = buildHistoricalMapTexture(this.historyMapId, this.H, this.N);
+      const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+      tex.anisotropy = maxAniso;
+      this.historyTexCache[this.historyMapId] = tex;
+    }
+    this.uniforms.uHistTex.value = tex;
+    this.uniforms.uHistAlpha.value = this.historyMapOpacity;
   }
 
   private buildMinimapCanvas() {
@@ -1698,7 +1896,7 @@ export class EarthEngine {
     const prevMode = this.mode;
     this.mode = mode;
     const modeIdx =
-      mode === 'terrain'
+      mode === 'terrain' || mode === 'weather'
         ? 0
         : mode === 'infrared'
           ? 1
@@ -1716,9 +1914,15 @@ export class EarthEngine {
     this.magSystem.uniforms.uIsolated.value = mode === 'magneticOnly' ? 1 : 0;
 
     if (mode === 'magneticOnly') {
-      this.layers.magLines = true;
+      this.layers.magDots = true;
       this.layers.magRings = true;
       if (this.gTarget) this.toggleGlobe(false);
+    }
+
+    if (mode === 'weather') {
+      this.layers.weatherClouds = true;
+      this.weatherSystem.setVisible(true);
+      this.animateFlipTo(0);
     }
 
     if (mode === 'bathymetry') {
@@ -1741,12 +1945,16 @@ export class EarthEngine {
     }
 
     this.applyObserver();
+    this.syncHistoryOverlay();
     this.emitSnapshot();
   }
 
   public setMagnetismEnabled(enabled: boolean) {
-    this.layers.magLines = enabled;
+    this.layers.magDots = enabled;
     this.layers.magRings = enabled;
+    if (!enabled) {
+      this.layers.magLines = false;
+    }
     if (!enabled && this.mode === 'magneticOnly') {
       this.setMode('terrain');
       return;
@@ -1757,14 +1965,261 @@ export class EarthEngine {
   public setMagneticPreset(preset: MagneticPresetId) {
     this.magneticPreset = preset;
     this.magSystem.setPreset(preset);
-    this.layers.magLines = true;
+    this.layers.magDots = true;
     this.layers.magRings = true;
     this.emitSnapshot();
   }
 
   public setMagneticFlowMode(mode: MagneticFlowMode) {
     this.magSystem.setFlowMode(mode);
+    this.bathymetryFlow.setFlowMode(mode);
     this.emitSnapshot();
+  }
+
+  public setMagDotScale(scale: number) {
+    this.magSystem.setDotScale(scale);
+    this.emitSnapshot();
+  }
+
+  public setMagLineWidth(width: number) {
+    this.magSystem.setLineWidth(width);
+    this.emitSnapshot();
+  }
+
+  public setAuroraIntensity(intensity: number) {
+    this.auroraSystem.setIntensity(intensity);
+    this.layers.aurora = true;
+    this.emitSnapshot();
+  }
+
+  public setHistoryMap(id: HistoricalMapId) {
+    this.historyMapId = id;
+    this.layers.historyMap = true;
+    this.syncHistoryOverlay();
+    this.emitSnapshot();
+  }
+
+  public setHistoryMapOpacity(opacity: number) {
+    this.historyMapOpacity = THREE.MathUtils.clamp(opacity, 0.1, 1.0);
+    this.syncHistoryOverlay();
+    this.emitSnapshot();
+  }
+
+  public focusHistoryLandmark(lat: number, lon: number, label?: string) {
+    this.layers.historyMap = true;
+    this.syncHistoryOverlay();
+    if (this.eyeView) this.toggleEyeView(false);
+    this.animateFlipTo(0);
+    this.setObserver(lon, lat, null);
+    this.focusCameraOnGeo(lat, lon, this.gTarget ? 390 : 340);
+    if (label) this.activePresetLabel = label;
+    this.emitSnapshot();
+  }
+
+  /* ---------- Commercial Flights & Cockpit View ---------- */
+  public selectFlightRoute(routeId: string) {
+    this.flightSystem.selectRoute(routeId);
+    this.layers.flightRoutes = true;
+    const fSnap = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat));
+    if (!fSnap.cockpitView) {
+      this.focusCameraOnGeo(fSnap.curLat, fSnap.curLon, 540);
+    }
+    this.emitSnapshot();
+  }
+
+  public setFlightPlaying(playing: boolean) {
+    this.flightSystem.setPlaying(playing);
+    this.emitSnapshot();
+  }
+
+  public setFlightSpeed(speedMult: number) {
+    this.flightSystem.setSpeedMult(speedMult);
+    this.emitSnapshot();
+  }
+
+  public setFlightProgress(t: number) {
+    this.flightSystem.setProgress(t);
+    this.emitSnapshot();
+  }
+
+  public setFlightAltitudeMode(exaggerated: boolean) {
+    this.flightSystem.setExaggeratedAlt(exaggerated);
+    this.emitSnapshot();
+  }
+
+  public toggleFlightCockpitView(force?: boolean) {
+    const cur = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView;
+    const next = force !== undefined ? force : !cur;
+    if (next === cur) return;
+
+    if (next) {
+      if (this.eyeView) this.toggleEyeView(false, true);
+      this.stopRide();
+      this.goal = null;
+      this.animateFlipTo(0);
+      this.layers.flightRoutes = true;
+      this.flightSystem.setCockpitView(true);
+      this.controls.enabled = false;
+      this.cockpitYaw = 0;
+      this.cockpitPitch = -0.22;
+      this.camera.fov = 64;
+      this.camera.updateProjectionMatrix();
+    } else {
+      this.flightSystem.setCockpitView(false);
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = 50;
+      this.camera.updateProjectionMatrix();
+      this.controls.enabled = true;
+      const fSnap = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat));
+      this.focusCameraOnGeo(fSnap.curLat, fSnap.curLon, 440);
+    }
+    this.emitSnapshot();
+  }
+
+  /* ---------- Live Weather & 3D Clouds ---------- */
+  public refreshWeather() {
+    this.layers.weatherClouds = true;
+    this.weatherSystem.setVisible(true);
+    void this.weatherSystem.refreshLiveWeather(true);
+    this.emitSnapshot();
+  }
+
+  public setWeatherPlaying(playing: boolean) {
+    this.weatherSystem.setPlaying(playing);
+    this.emitSnapshot();
+  }
+
+  public setWeatherSpeed(speedMult: number) {
+    this.weatherSystem.setSpeedMult(speedMult);
+    this.emitSnapshot();
+  }
+
+  public setWeatherRealAlt(realAlt: boolean) {
+    this.weatherSystem.setRealAltMode(realAlt);
+    this.emitSnapshot();
+  }
+
+  public setWeatherFilters(filters: {
+    low?: boolean;
+    mid?: boolean;
+    high?: boolean;
+    precip?: boolean;
+  }) {
+    this.weatherSystem.setLayerFilters(filters);
+    this.emitSnapshot();
+  }
+
+  public selectWeatherStation(stationId: string) {
+    this.weatherSystem.selectStation(stationId);
+    this.layers.weatherClouds = true;
+    this.weatherSystem.setVisible(true);
+    const snapW = this.weatherSystem.getSnapshot();
+    const st = snapW.stations.find((s) => s.id === stationId);
+    if (st) {
+      if (this.eyeView) this.toggleEyeView(false);
+      this.animateFlipTo(0);
+      this.setObserver(st.lon, st.lat, null);
+      this.focusCameraOnGeo(st.lat, st.lon, this.gTarget ? 320 : 145, true);
+      this.activePresetLabel = `${st.name} · ${st.cloudName}`;
+    }
+    this.emitSnapshot();
+  }
+
+  /* ---------- Live World Disasters (USGS Earthquakes, Volcanoes & Ring of Fire) ---------- */
+  public refreshDisasters() {
+    this.layers.disasters = true;
+    this.disasterSystem.setVisible(true);
+    void this.disasterSystem.refreshLiveEarthquakes(true);
+    this.emitSnapshot();
+  }
+
+  public setDisasterFilters(opts: { ringOfFire?: boolean; earthquakes?: boolean; volcanoes?: boolean }) {
+    this.layers.disasters = true;
+    this.disasterSystem.setVisible(true);
+    this.disasterSystem.setFilters(opts);
+    this.emitSnapshot();
+  }
+
+  public selectDisaster(id: string | null, moveCamera = true) {
+    if (id !== null) {
+      this.layers.disasters = true;
+      this.disasterSystem.setVisible(true);
+    }
+    const ev = this.disasterSystem.selectEvent(id);
+    if (ev && moveCamera) {
+      if (this.eyeView) this.toggleEyeView(false);
+      this.animateFlipTo(0);
+      this.setObserver(ev.lon, ev.lat, null);
+      this.focusCameraOnGeo(ev.lat, ev.lon, this.gTarget ? 360 : 280);
+      this.activePresetLabel = ev.title;
+    }
+    this.emitSnapshot();
+  }
+
+  public focusRingOfFire() {
+    this.layers.disasters = true;
+    this.disasterSystem.setVisible(true);
+    this.disasterSystem.setFilters({ ringOfFire: true });
+    if (this.eyeView) this.toggleEyeView(false);
+    this.animateFlipTo(0);
+    // Focus near center of Pacific Basin (180° / Equatorial-North Pacific) so whole horseshoe/ring frames clearly
+    this.focusCameraOnGeo(18, 170, this.gTarget ? 540 : 980);
+    this.activePresetLabel = 'Pacific Ring of Fire · Seismic & Volcanic Arc';
+    this.emitSnapshot();
+  }
+
+  private focusCameraOnGeo(lat: number, lon: number, dist = 460, scenicSky = false) {
+    const s = ((90 - lat) / 180) * DISK_RAD;
+    const h = Math.max(0, this.hAt(lon, lat)) * this.uniforms.uHS.value;
+    const pLocal = morphPos(s, lon, h, this.gK, this.gY);
+    if (this.gTarget) {
+      const dir = sphDir(lat, lon);
+      if (scenicSky) {
+        const upVec = dir.clone().normalize();
+        const refAxis = Math.abs(upVec.y) > 0.92 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+        const east = new THREE.Vector3().crossVectors(refAxis, upVec).normalize();
+        const north = new THREE.Vector3().crossVectors(upVec, east).normalize();
+        const viewDir = north.clone().multiplyScalar(0.82).addScaledVector(east, 0.57).normalize();
+        this.goal = {
+          pos: pLocal.clone().addScaledVector(viewDir, -118).addScaledVector(upVec, 30),
+          tgt: pLocal.clone().addScaledVector(viewDir, 65).addScaledVector(upVec, 24),
+          n: 0,
+        };
+      } else {
+        this.goal = {
+          pos: dir.clone().multiplyScalar(320 + dist * 0.72),
+          tgt: pLocal,
+          n: 0,
+        };
+      }
+    } else if (scenicSky) {
+      const toCenter = new THREE.Vector3(-pLocal.x, 0, -pLocal.z);
+      if (toCenter.lengthSq() < 1e-2) toCenter.set(0, 0, -1);
+      else toCenter.normalize();
+      const side = new THREE.Vector3(-toCenter.z, 0, toCenter.x);
+      const viewDir = toCenter.clone().multiplyScalar(0.82).addScaledVector(side, 0.57).normalize();
+      const targetRad = this.flipTargetDeg * RAD_DEG;
+      const eul = new THREE.Euler(
+        this.flipAxis === 'x' ? targetRad : 0,
+        0,
+        this.flipAxis === 'z' ? targetRad : 0
+      );
+      const pWorld = pLocal.clone().applyEuler(eul);
+      const vWorld = viewDir.clone().applyEuler(eul);
+      const upWorld = new THREE.Vector3(0, 1, 0).applyEuler(eul);
+      const horizDist = Math.max(95, Math.min(185, dist));
+      this.goal = {
+        pos: pWorld.clone().addScaledVector(vWorld, -horizDist).addScaledVector(upWorld, 26),
+        tgt: pWorld.clone().addScaledVector(vWorld, horizDist * 0.58).addScaledVector(upWorld, 23),
+        n: 0,
+      };
+    } else {
+      this.goal = {
+        pos: pLocal.clone().add(new THREE.Vector3(0, dist * 0.55, dist * 0.75)),
+        tgt: pLocal,
+        n: 0,
+      };
+    }
   }
 
   public setCernActive(active: boolean) {
@@ -1803,6 +2258,26 @@ export class EarthEngine {
       this.rebuildRulerGeometry();
     }
     if (key === 'altitudeSlice') this.applyObserver();
+    if (key === 'weatherClouds') {
+      this.weatherSystem.setVisible(Boolean(value));
+      if (!value && this.mode === 'weather') {
+        this.setMode('terrain');
+        return;
+      }
+    }
+    if (key === 'flightRoutes') {
+      this.flightSystem.setVisible(Boolean(value));
+      if (!value && this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+        this.toggleFlightCockpitView(false);
+        return;
+      }
+    }
+    if (key === 'disasters') {
+      this.disasterSystem.setVisible(Boolean(value));
+    }
+    if (key === 'historyMap') {
+      this.syncHistoryOverlay();
+    }
     this.emitSnapshot();
   }
 
@@ -1894,12 +2369,15 @@ export class EarthEngine {
   public toggleGlobe(on?: boolean) {
     const next = on !== undefined ? on : !this.gTarget;
     this.gTarget = next ? 1 : 0;
+    const inCockpit = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView;
     if (next) {
       if (this.eyeView) this.toggleEyeView(false);
       this.stopRide();
       this.animateFlipTo(0);
-      this.goal = { pos: new THREE.Vector3(0, 330, 1050), tgt: new THREE.Vector3(), n: 0 };
-    } else {
+      if (!inCockpit) {
+        this.goal = { pos: new THREE.Vector3(0, 330, 1050), tgt: new THREE.Vector3(), n: 0 };
+      }
+    } else if (!inCockpit) {
       this.goal = { pos: new THREE.Vector3(0, 1250, 1450), tgt: new THREE.Vector3(), n: 0 };
     }
     this.emitSnapshot();
@@ -1907,6 +2385,9 @@ export class EarthEngine {
 
   public setCameraPresetView(v: 'top' | 'tilt' | 'edge') {
     if (this.eyeView) this.toggleEyeView(false, true);
+    if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+      this.toggleFlightCockpitView(false);
+    }
     this.stopRide();
     if (this.gTarget) {
       const globeViews: Record<'top' | 'tilt' | 'edge', [[number, number, number], [number, number, number]]> = {
@@ -1928,6 +2409,9 @@ export class EarthEngine {
   }
 
   public setGlobeBodyView(which: 'moon' | 'sun') {
+    if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+      this.toggleFlightCockpitView(false);
+    }
     const a = astro(this.simT);
     if (which === 'moon') {
       const dm = sphDir(a.mLat, a.mLon);
@@ -1950,29 +2434,45 @@ export class EarthEngine {
   }
 
   public toggleEyeView(force?: boolean, preserveCam = false) {
-    if (this.gTarget && !this.eyeView) return;
     const next = force !== undefined ? force : !this.eyeView;
     if (next === this.eyeView) return;
+    if (next && this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+      this.flightSystem.setCockpitView(false);
+      this.camera.up.set(0, 1, 0);
+    }
     this.eyeView = next;
     this.eyeZoom = 0;
     this.controls.enabled = !next;
     if (next) {
       this.animateFlipTo(0);
       this.yaw = 0;
-      this.pitch = 0;
-      this.camera.fov = 68;
+      this.pitch = 0.08;
+      this.camera.fov = 66;
+      this.camera.near = 0.25;
       this.goal = null;
       this.stopRide();
       if (this.mode === 'lidarXray') {
         this.ensureLidarPatchForObserver();
       }
     } else {
+      this.camera.up.set(0, 1, 0);
       this.camera.rotation.order = 'XYZ';
       this.camera.fov = 50;
+      this.camera.near = 0.4;
       const m = this.leuchtturm.group.position.clone();
       this.controls.target.copy(m);
       if (!preserveCam) {
-        this.camera.position.copy(m).add(new THREE.Vector3(0, 240, 420));
+        this.disk.updateMatrixWorld();
+        const g = this.obsGeo();
+        const s = ((90 - g.lat) / 180) * DISK_RAD;
+        const n = morphNormal(s, g.lon, this.gK, this._v3b).transformDirection(this.disk.matrixWorld).normalize();
+        const lookBack = new THREE.Vector3(0, 0, 1);
+        if (this.gTarget) {
+          lookBack.crossVectors(n, new THREE.Vector3(1, 0, 0));
+          if (lookBack.lengthSq() < 0.01) lookBack.set(0, 0, 1);
+          lookBack.normalize();
+        }
+        this.camera.position.copy(m).addScaledVector(n, 95).addScaledVector(lookBack, 180);
       }
       this.controls.update();
     }
@@ -1982,6 +2482,7 @@ export class EarthEngine {
 
   public reversePolarity() {
     this.magSystem.uniforms.uDir.value *= -1;
+    this.bathymetryFlow.uniforms.uDir.value *= -1;
     this.emitSnapshot();
   }
 
@@ -2160,6 +2661,12 @@ export class EarthEngine {
   public startRide(mode: Exclude<RideSpeedMode, null>) {
     if (this.gTarget) this.toggleGlobe(false);
     if (this.eyeView) this.toggleEyeView(false);
+    if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+      this.flightSystem.setCockpitView(false);
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = 50;
+      this.camera.updateProjectionMatrix();
+    }
     this.animateFlipTo(0);
     this.goal = null;
     this.ride = mode;
@@ -2301,6 +2808,13 @@ export class EarthEngine {
     if (!item) return;
     const e = item.entry;
     this.stopRide();
+    if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+      this.flightSystem.setCockpitView(false);
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = 50;
+      this.camera.updateProjectionMatrix();
+      this.controls.enabled = true;
+    }
 
     const keepEye = this.eyeView && this.mode === 'lidarXray' && e.type === 'lidar';
     if (!keepEye) {
@@ -2326,38 +2840,49 @@ export class EarthEngine {
       void this.loadLidarSitePatchById(e.id);
     }
 
+    if (e.type === 'city') {
+      this.layers.weatherClouds = true;
+      this.weatherSystem.setVisible(true);
+      if (this.weatherSystem.getSnapshot().status === 'idle') {
+        void this.weatherSystem.refreshLiveWeather();
+      }
+      this.weatherSystem.focusCityLiveWeather(e.name, e.category, e.lat, e.lon);
+    }
+
     if (keepEye) {
       this.eyeZoom = 22;
       this.yaw = 0.55;
-      this.pitch = -0.34;
+      this.pitch = 0.06;
       this.goal = null;
       this.emitSnapshot();
       return;
     }
 
-    const L = item.p;
-    const targetRad = this.flipTargetDeg * RAD_DEG;
-    const P = L.clone().applyEuler(
-      new THREE.Euler(
-        this.flipAxis === 'x' ? targetRad : 0,
-        0,
-        this.flipAxis === 'z' ? targetRad : 0
-      )
-    );
-    if (this.gTarget) {
-      this.goal = {
-        pos: L.clone().add(L.clone().normalize().multiplyScalar(320)),
-        tgt: L.clone(),
-        n: 0,
-      };
+    if (e.type === 'city') {
+      this.focusCameraOnGeo(e.lat, e.lon, 130, true);
     } else {
-      const distOff =
-        e.type === 'lidar'
-          ? new THREE.Vector3(0, 95, 130)
-          : e.type === 'city'
-            ? new THREE.Vector3(0, 170, 230)
+      const L = item.p;
+      const targetRad = this.flipTargetDeg * RAD_DEG;
+      const P = L.clone().applyEuler(
+        new THREE.Euler(
+          this.flipAxis === 'x' ? targetRad : 0,
+          0,
+          this.flipAxis === 'z' ? targetRad : 0
+        )
+      );
+      if (this.gTarget) {
+        this.goal = {
+          pos: L.clone().add(L.clone().normalize().multiplyScalar(320)),
+          tgt: L.clone(),
+          n: 0,
+        };
+      } else {
+        const distOff =
+          e.type === 'lidar'
+            ? new THREE.Vector3(0, 95, 130)
             : new THREE.Vector3(0, 240, 310);
-      this.goal = { pos: P.clone().add(distOff), tgt: P, n: 0 };
+        this.goal = { pos: P.clone().add(distOff), tgt: P, n: 0 };
+      }
     }
     this.emitSnapshot();
   }
@@ -2372,6 +2897,13 @@ export class EarthEngine {
       name === 'queenMaudGlobe';
     if (!isGlobeAntarcticaPreset && this.gTarget) this.toggleGlobe(false);
     if (this.eyeView) this.toggleEyeView(false);
+    if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+      this.flightSystem.setCockpitView(false);
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = 50;
+      this.camera.updateProjectionMatrix();
+      this.controls.enabled = true;
+    }
 
     const V = THREE.Vector3;
     const view45 = () => {
@@ -2527,6 +3059,30 @@ export class EarthEngine {
         this.setExaggeration(160);
         this.goal = { pos: new V(0, 1080, 2450), tgt: new V(0, 0, 0), n: 0 };
         this.activePresetLabel = 'Magnetic Field Only';
+        break;
+      case 'magBigApple':
+        this.activeEclipseId = null;
+        this.setCernActive(false);
+        this.setMagneticPreset('planeOfInertia');
+        this.setMode('magneticOnly');
+        this.animateFlipTo(0);
+        this.setExaggeration(140);
+        // Side-angle ~30,000 km (~1500+ units) perspective revealing the flat disk as the equatorial Plane of Inertia inside The Big Apple torus
+        this.goal = { pos: new V(0, 620, 1880), tgt: new V(0, 0, 0), n: 0 };
+        this.activePresetLabel = 'The Big Apple · Plane of Inertia';
+        break;
+      case 'auroraArctic':
+        this.activeEclipseId = null;
+        this.setMode('terrain');
+        this.animateFlipTo(0);
+        this.setExaggeration(240);
+        this.layers.aurora = true;
+        this.layers.dayNight = true;
+        this.uniforms.uDN.value = 1;
+        this.setSimDate(11, 21, 0);
+        this.setObserver(-18.5, 65.0, null);
+        this.goal = { pos: new V(0, 390, 520), tgt: new V(0, 20, -140), n: 0 };
+        this.activePresetLabel = 'Northern Lights · Arctic Oval';
         break;
       case 'magFourPole':
         this.activeEclipseId = null;
@@ -2754,6 +3310,13 @@ export class EarthEngine {
 
   public goToEclipse(eclipse: EclipseEntry) {
     this.stopRide();
+    if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+      this.flightSystem.setCockpitView(false);
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = 50;
+      this.camera.updateProjectionMatrix();
+      this.controls.enabled = true;
+    }
     if (this.eyeView) this.toggleEyeView(false);
     if (this.mode === 'magneticOnly') this.setMode('terrain');
     this.animateFlipTo(0);
@@ -2860,14 +3423,25 @@ export class EarthEngine {
       }
 
       const timeSec = now / 1000;
+      const curCamDist = this.eyeView
+        ? this.eyeZoom
+        : this.camera.position.distanceTo(this.controls.target);
       this.magSystem.uniforms.uTime.value = timeSec;
+      this.magSystem.uniforms.uCamDist.value = curCamDist;
+      this.auroraSystem.uniforms.uCamDist.value = curCamDist;
+      this.bathymetryFlow.uniforms.uCamDist.value = curCamDist;
+      this.bathymetryFlow.uniforms.uTime.value = timeSec;
       this.updateMorph(dt);
 
       const isMagOnly = this.mode === 'magneticOnly';
-      this.magSystem.fieldLines.visible =
-        (isMagOnly || this.layers.magLines) && this.gm < 0.001;
+      const isBathy = this.mode === 'bathymetry';
+      const showMagDots = (isMagOnly || this.layers.magDots) && !isBathy && this.gm < 0.001;
+      const showMagLines = this.layers.magLines && !isBathy && this.gm < 0.001;
+      this.magSystem.setDotsVisible(showMagDots);
+      this.magSystem.setLinesVisible(showMagLines);
       this.magSystem.ringGroup.visible =
-        (isMagOnly || this.layers.magRings) && this.gm < 0.001;
+        (isMagOnly || this.layers.magRings) && !isBathy && this.gm < 0.001;
+
       this.rim.visible = this.gm < 0.001;
       this.controls.maxPolarAngle = Math.PI;
       this.controls.minDistance = 8;
@@ -2882,23 +3456,124 @@ export class EarthEngine {
       this.disk.rotation.x = this.flipAxis === 'x' ? flipRad : 0;
       this.disk.rotation.z = this.flipAxis === 'z' ? flipRad : 0;
       const underside = this.isUnderside(this.flipDeg);
+
+      // Sync Arctic Northern Lights curtains (flat disk & glober, synced with magnetic dots)
+      this.auroraSystem.setVisible(this.layers.aurora && !isBathy && !underside);
+      this.auroraSystem.uniforms.uTime.value = timeSec;
+      this.auroraSystem.uniforms.uK.value = this.gK;
+      this.auroraSystem.uniforms.uYoff.value = this.gY;
+      this.auroraSystem.uniforms.uHS.value = this.uniforms.uHS.value;
+      this.auroraSystem.uniforms.uDir.value = this.magSystem.uniforms.uDir.value;
+      this.auroraSystem.uniforms.uFlowMode.value = this.magSystem.uniforms.uFlowMode.value;
+      this.auroraSystem.uniforms.uMagEnabled.value = showMagDots ? 1 : 0;
+      this.auroraSystem.uniforms.uGlobe.value = this.gm;
+
       this.water.visible =
         !isMagOnly &&
-        this.mode !== 'bathymetry' &&
+        !isBathy &&
         this.mode !== 'lidarXray' &&
         this.layers.water &&
         !underside;
 
-      if (this.goal) {
-        const lerpAlpha = 1 - Math.exp(-4.2 * dt);
-        this.camera.position.lerp(this.goal.pos, lerpAlpha);
-        this.controls.target.lerp(this.goal.tgt, lerpAlpha);
-        if (++this.goal.n > 110) this.goal = null;
+      // Update Sea Depths moving counter-flowing Red/Blue dots & optional lines (with White collision flash)
+      this.bathymetryFlow.uniforms.uK.value = this.gK;
+      this.bathymetryFlow.uniforms.uYoff.value = this.gY;
+      this.bathymetryFlow.uniforms.uHS.value = this.uniforms.uHS.value;
+      this.bathymetryFlow.uniforms.uNormalOffset.value = underside && this.gm < 0.5 ? -4.2 : 4.2;
+      this.bathymetryFlow.dots.visible = isBathy && this.layers.seaDots;
+      this.bathymetryFlow.lines.visible = isBathy && this.layers.seaLines;
+
+      // Step commercial flight corridors + animated airliners
+      this.flightSystem.setVisible(this.layers.flightRoutes && !isMagOnly);
+      this.flightSystem.step(
+        dt,
+        (lon, lat) => this.hAt(lon, lat),
+        this.uniforms.uHS.value,
+        this.gK,
+        this.gY,
+        this.gm
+      );
+      const flightSnapNow = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat));
+
+      // Step real-time 3D Weather Clouds, wind advection & rain/snow shafts
+      const showWx = this.layers.weatherClouds && !isMagOnly && !underside;
+      this.weatherSystem.setVisible(showWx);
+      this.weatherSystem.step(
+        dt,
+        (lon, lat) => this.hAt(lon, lat),
+        this.uniforms.uHS.value,
+        this.gK,
+        this.gY,
+        this.gm
+      );
+
+      // Step World Disasters (Pacific Ring of Fire, Earthquakes, Volcanoes)
+      const showDisasters = this.layers.disasters && !isMagOnly && !underside;
+      this.disasterSystem.group.visible = showDisasters;
+      if (showDisasters) {
+        this.disasterSystem.step(
+          timeSec,
+          (lon, lat) => this.hAt(lon, lat),
+          this.uniforms.uHS.value,
+          this.gK,
+          this.gY
+        );
       }
-      this.controls.update();
+
+      if (flightSnapNow.cockpitView) {
+        this.controls.enabled = false;
+        this.disk.updateMatrixWorld();
+        this.flightSystem.getActiveCockpitTransform(
+          (lon, lat) => this.hAt(lon, lat),
+          this.uniforms.uHS.value,
+          this.gK,
+          this.gY,
+          this._v3,
+          this._v3b,
+          this._v3c
+        );
+        const posWorld = this._v3.applyMatrix4(this.disk.matrixWorld);
+        const fwdWorld = this._v3b.transformDirection(this.disk.matrixWorld).normalize();
+        const upWorld = this._v3c.transformDirection(this.disk.matrixWorld).normalize();
+        const rightWorld = new THREE.Vector3().crossVectors(fwdWorld, upWorld).normalize();
+
+        const cosP = Math.cos(this.cockpitPitch);
+        const lookDir = new THREE.Vector3()
+          .addScaledVector(fwdWorld, Math.cos(this.cockpitYaw) * cosP)
+          .addScaledVector(rightWorld, Math.sin(this.cockpitYaw) * cosP)
+          .addScaledVector(upWorld, Math.sin(this.cockpitPitch))
+          .normalize();
+
+        const camPos = posWorld
+          .clone()
+          .addScaledVector(upWorld, 3.6)
+          .addScaledVector(fwdWorld, 5.2);
+        this.camera.position.copy(camPos);
+        this.camera.up.copy(upWorld);
+        this.camera.lookAt(camPos.clone().addScaledVector(lookDir, 220));
+      } else {
+        this.camera.up.set(0, 1, 0);
+        if (this.goal) {
+          const lerpAlpha = 1 - Math.exp(-4.2 * dt);
+          this.camera.position.lerp(this.goal.pos, lerpAlpha);
+          this.controls.target.lerp(this.goal.tgt, lerpAlpha);
+          if (++this.goal.n > 110) this.goal = null;
+        }
+        this.controls.update();
+      }
 
       // Always-active WASD / Arrows / Q-E / R-F navigation across all zoom levels
       if (this.eyeView) {
+        this.disk.updateMatrixWorld();
+        const gObs = this.obsGeo();
+        const sObs = ((90 - gObs.lat) / 180) * DISK_RAD;
+        const surfUp = morphNormal(sObs, gObs.lon, this.gK, this._v3b)
+          .transformDirection(this.disk.matrixWorld)
+          .normalize();
+        const refAxis = Math.abs(surfUp.y) > 0.92 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0);
+        const surfRight = new THREE.Vector3().crossVectors(refAxis, surfUp).normalize();
+        const surfNorth = new THREE.Vector3().crossVectors(surfUp, surfRight).normalize();
+
         const sp = (this.keys.ShiftLeft || this.keys.ShiftRight ? 220 : 45) * dt;
         const f =
           (this.keys.KeyW || this.keys.ArrowUp ? 1 : 0) -
@@ -2906,7 +3581,11 @@ export class EarthEngine {
         const sd =
           (this.keys.KeyD || this.keys.ArrowRight ? 1 : 0) -
           (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0);
+        const rot = (this.keys.KeyE ? 1 : 0) - (this.keys.KeyQ ? 1 : 0);
         const zm = (this.keys.KeyF ? 1 : 0) - (this.keys.KeyR ? 1 : 0);
+        if (rot) {
+          this.yaw -= rot * 1.35 * dt;
+        }
         if (zm) {
           this.eyeZoom += zm * 95 * dt;
           if (this.eyeZoom < 0) this.eyeZoom = 0;
@@ -2927,25 +3606,32 @@ export class EarthEngine {
           }
         }
         if (this.eyeView) {
-          const anchorX = this.leuchtturm.group.position.x;
-          const anchorY = this.obs.alt * this.uniforms.uHS.value + 16;
-          const anchorZ = this.leuchtturm.group.position.z;
+          this.disk.updateMatrixWorld();
+          const baseWorld = this._v3.copy(this.leuchtturm.group.position).applyMatrix4(this.disk.matrixWorld);
+          const eyeElevation = 4.2 + Math.min(8.0, this.obs.agl * this.uniforms.uHS.value * 0.15);
+          const anchorWorld = baseWorld.clone().addScaledVector(surfUp, eyeElevation);
+
           const cosP = Math.cos(this.pitch);
-          const fwdX = -Math.sin(this.yaw) * cosP;
-          const fwdY = Math.sin(this.pitch);
-          const fwdZ = -Math.cos(this.yaw) * cosP;
-          const camX = anchorX - fwdX * this.eyeZoom;
-          const camY = Math.max(anchorY - 6, anchorY - fwdY * this.eyeZoom + this.eyeZoom * 0.16);
-          const camZ = anchorZ - fwdZ * this.eyeZoom;
-          this.camera.position.set(camX, camY, camZ);
-          this.camera.rotation.order = 'YXZ';
-          this.camera.rotation.set(this.pitch, this.yaw, 0);
-          this.leuchtturm.group.visible = this.eyeZoom > 14;
-          if (this.eyeZoom > 14) {
-            this.leuchtturm.update(timeSec, Math.max(20, this.eyeZoom));
+          const lookFwd = new THREE.Vector3()
+            .addScaledVector(surfNorth, -Math.cos(this.yaw) * cosP)
+            .addScaledVector(surfRight, -Math.sin(this.yaw) * cosP)
+            .addScaledVector(surfUp, Math.sin(this.pitch))
+            .normalize();
+
+          const camWorld = anchorWorld
+            .clone()
+            .addScaledVector(lookFwd, -this.eyeZoom)
+            .addScaledVector(surfUp, this.eyeZoom * 0.14);
+
+          this.camera.position.copy(camWorld);
+          this.camera.up.copy(surfUp);
+          this.camera.lookAt(camWorld.clone().addScaledVector(lookFwd, 180));
+          this.leuchtturm.group.visible = this.eyeZoom > 10;
+          if (this.eyeZoom > 10) {
+            this.leuchtturm.update(timeSec, Math.max(16, this.eyeZoom));
           }
         }
-      } else {
+      } else if (!flightSnapNow.cockpitView) {
         this.leuchtturm.group.visible = true;
         const camDist = this.camera.position.distanceTo(this.leuchtturm.group.position);
         this.leuchtturm.update(timeSec, camDist);
@@ -3196,6 +3882,88 @@ export class EarthEngine {
         }
       }
 
+      // Project live 3D Weather & Cloud Genus Callouts
+      const wxSnapNow = this.weatherSystem.getSnapshot();
+      const showWxLabels = showWx && (this.mode === 'weather' || orbitCamDist < 1200) && wxSnapNow.stations.length > 0;
+      if (showWxLabels) {
+        const effScale = wxSnapNow.realAltMode
+          ? Math.max(this.uniforms.uHS.value, 0.0022)
+          : Math.max(this.uniforms.uHS.value * 1.35, 0.014);
+        for (const st of wxSnapNow.stations) {
+          let el = this.wxLabelEls.get(st.id);
+          if (!el) {
+            el = document.createElement('div');
+            el.className = 'map-label wx';
+            el.onclick = () => this.selectWeatherStation(st.id);
+            this.labelLayer.appendChild(el);
+            this.wxLabelEls.set(st.id, el);
+          }
+
+          const gM = Math.max(0, this.hAt(st.lon, st.lat));
+          const topM = st.cloudTopM > 0 ? st.cloudTopM : 900;
+          const altU = gM * this.uniforms.uHS.value + topM * effScale + 8;
+          const ss = ((90 - st.lat) / 180) * DISK_RAD;
+          morphPos(ss, st.lon, altU, this.gK, this.gY, this._v3);
+          this._v3.applyMatrix4(this.disk.matrixWorld);
+          const worldPos = this._v3b.copy(this._v3);
+          this._v3.project(this.camera);
+
+          let vis =
+            this._v3.z < 1 && Math.abs(this._v3.x) < 1.04 && Math.abs(this._v3.y) < 1.04;
+          if (this.gm > 0.5 && vis) {
+            const nr = worldPos.clone().normalize();
+            const toCam = this._v3c.copy(this.camera.position).sub(worldPos);
+            if (nr.dot(toCam) <= 0) vis = false;
+          }
+
+          const geoKm = haversineKm(focusLat, focusLon, st.lat, st.lon);
+          const isSel = st.id === wxSnapNow.selectedStationId;
+          if (vis && !isSel && !this.eyeView && orbitCamDist < 950) {
+            const maxR = Math.max(1300, orbitCamDist * 4.2);
+            if (geoKm > maxR) vis = false;
+          }
+          if (vis && !isSel && orbitCamDist >= 1300) {
+            // At full disk view show key selected/precipitating/storm stations cleanly without crowd
+            const important = st.precipKind !== 'none' || st.cloudForm === 'cumulonimbus';
+            if (!important && st.cloudTotalPct < 60) vis = false;
+          }
+
+          el.style.display = vis ? 'block' : 'none';
+          if (vis) {
+            const precipBadge =
+              st.precipKind === 'thunderstorm'
+                ? ' ⛈'
+                : st.precipKind === 'lightRain' || st.precipKind === 'drizzle'
+                  ? ' 🌧 Light Rain'
+                  : st.precipKind === 'heavyRain'
+                    ? ' 🌧 Rain'
+                    : st.precipKind === 'lightSnow' || st.precipKind === 'heavySnow'
+                      ? ' 🌨 Snow'
+                      : '';
+            const altStr =
+              st.cloudTopM > 0
+                ? `${(st.cloudBaseM / 1000).toFixed(1)}–${(st.cloudTopM / 1000).toFixed(1)}km`
+                : 'Clear';
+            el.textContent = `${st.name} · ${st.cloudName} (${altStr})${precipBadge}`;
+            el.style.borderColor = isSel
+              ? 'rgba(251, 191, 36, 0.9)'
+              : st.precipKind !== 'none'
+                ? 'rgba(56, 189, 248, 0.7)'
+                : 'rgba(148, 163, 184, 0.35)';
+            const dd = this.camera.position.distanceTo(worldPos);
+            const sc = Math.max(0.55, Math.min(0.95, Math.pow(360 / Math.max(dd, 140), 0.55)));
+            el.style.zIndex = String(Math.round(1.1e5 - dd));
+            el.style.transform = `translate(${(this._v3.x * 0.5 + 0.5) * window.innerWidth}px,${
+              (-this._v3.y * 0.5 + 0.5) * window.innerHeight
+            }px) translate(-50%,-100%) scale(${sc})`;
+          }
+        }
+      } else {
+        for (const el of this.wxLabelEls.values()) {
+          el.style.display = 'none';
+        }
+      }
+
       // Update 3D "2nd Sun" Caustic Cusp & Nephroid across the main Earth Disk
       const showCusp = this.layers.secondSunCusp && !isMagOnly && this.gm < 0.001 && !underside;
       this.cuspGroup.visible = showCusp;
@@ -3264,6 +4032,47 @@ export class EarthEngine {
         const S = azAlt(g.lat, g.lon, a.sLat, a.sLon);
         this.callbacks.onCupCanvasUpdate?.(S.az, S.alt);
       }
+
+      // Update procedural atmospheric Sky Dome & horizon haze for Eye View and low-altitude scenic city framing
+      const inCockpit = flightSnapNow.cockpitView;
+      const gObsSky = this.obsGeo();
+      const sAltObs = azAlt(gObsSky.lat, gObsSky.lon, a.sLat, a.sLon).alt;
+      const dayFactor = THREE.MathUtils.clamp((sAltObs + 10) / 38, 0, 1);
+      const lowCamSky =
+        this.eyeView
+          ? 0.96
+          : this.gm < 0.001 && !underside && !isMagOnly && curCamDist < 380
+            ? THREE.MathUtils.clamp((380 - curCamDist) / 220, 0, 0.92)
+            : 0;
+      const skyOp = inCockpit ? 0 : lowCamSky;
+      this.skyUniforms.uOpacity.value = skyOp;
+      this.skyDome.visible = skyOp > 0.01;
+      if (this.skyDome.visible) {
+        this.skyDome.position.copy(this.camera.position);
+        this.disk.updateMatrixWorld();
+        const sObs = ((90 - gObsSky.lat) / 180) * DISK_RAD;
+        morphNormal(sObs, gObsSky.lon, this.gK, this.skyUniforms.uUp.value)
+          .transformDirection(this.disk.matrixWorld)
+          .normalize();
+        const sunWorld = this._v3.copy(this._sunPos).applyMatrix4(this.disk.matrixWorld);
+        this.skyUniforms.uSunDir.value.copy(sunWorld).sub(this.camera.position).normalize();
+        this.skyUniforms.uDayFactor.value = dayFactor;
+        const fogR = THREE.MathUtils.lerp(0.06, 0.56, THREE.MathUtils.smoothstep(dayFactor, 0.25, 0.85));
+        const fogG = THREE.MathUtils.lerp(0.11, 0.78, THREE.MathUtils.smoothstep(dayFactor, 0.25, 0.85));
+        const fogB = THREE.MathUtils.lerp(0.22, 0.96, THREE.MathUtils.smoothstep(dayFactor, 0.25, 0.85));
+        this.sceneFog.color.setRGB(fogR, fogG, fogB);
+        this.sceneFog.density = skyOp * (this.eyeView ? 0.00058 : 0.00032);
+      } else {
+        this.sceneFog.density = 0;
+      }
+
+      // Gently boost orbital Sun Track visibility at 30,000+ km
+      const trackOrbitBoost = THREE.MathUtils.smoothstep(curCamDist, 900, 2200);
+      this.trackG.children.forEach((ch, idx) => {
+        if (ch instanceof THREE.Line && idx < 3) {
+          (ch.material as THREE.LineBasicMaterial).opacity = 0.35 + 0.22 * trackOrbitBoost;
+        }
+      });
 
       this.renderer.clear();
       if (this.farG.visible) {
@@ -3399,6 +4208,7 @@ export class EarthEngine {
     const rr = Math.min(1, Math.hypot(lc.x, lc.z) / DISK_RAD);
 
     const rulerStats = this.computeRulerStats();
+    const auroraRange = getAuroraLatRange(this.auroraSystem.getIntensity());
 
     this.callbacks.onSnapshot({
       loaded: this.loaded,
@@ -3407,7 +4217,14 @@ export class EarthEngine {
       mode: this.mode,
       magneticPreset: this.magneticPreset,
       magneticFlowMode: this.magSystem.getFlowMode(),
-      magnetismEnabled: this.layers.magLines || this.layers.magRings,
+      magnetismEnabled: this.layers.magDots || this.layers.magLines || this.layers.magRings,
+      magDotScale: this.magSystem.getDotScale(),
+      magLineWidth: this.magSystem.getLineWidth(),
+      auroraIntensity: this.auroraSystem.getIntensity(),
+      auroraMinLatDeg: auroraRange.minLatDeg,
+      auroraMaxLatDeg: auroraRange.maxLatDeg,
+      historyMapId: this.historyMapId,
+      historyMapOpacity: this.historyMapOpacity,
       cernActive: this.cernActive,
       cernMode: this.cernMode,
       cernVortexTwist: this.cernVortexTwist,
@@ -3465,6 +4282,9 @@ export class EarthEngine {
         segmentsKm: rulerStats.segmentsKm,
         totalKm: rulerStats.totalKm,
       },
+      flight: this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)),
+      weather: this.weatherSystem.getSnapshot(),
+      disasters: this.disasterSystem.getSnapshot(),
     });
   }
 
@@ -3478,6 +4298,10 @@ export class EarthEngine {
       item.el.remove();
     }
     this.labelItems = [];
+    for (const el of this.wxLabelEls.values()) {
+      el.remove();
+    }
+    this.wxLabelEls.clear();
     this.cuspLabelEl.remove();
     this.cernLabelEl.remove();
 
@@ -3491,6 +4315,11 @@ export class EarthEngine {
     this.clearRuler();
     this.leuchtturm.dispose();
     this.magSystem.dispose();
+    this.auroraSystem.dispose();
+    this.bathymetryFlow.dispose();
+    this.flightSystem.dispose();
+    this.weatherSystem.dispose();
+    this.disasterSystem.dispose();
 
     this.cuspOrb.geometry.dispose();
     (this.cuspOrb.material as THREE.Material).dispose();
@@ -3505,6 +4334,8 @@ export class EarthEngine {
     this.mesh?.geometry.dispose();
     this.wire?.geometry.dispose();
     this.heightTex?.dispose();
+    this.invalidateHistoryTextures();
+    this.historyFallbackTex.dispose();
     this.terrainMat.dispose();
     this.wireMat.dispose();
     this.rim.geometry.dispose();
@@ -3513,6 +4344,8 @@ export class EarthEngine {
     (this.water.material as THREE.Material).dispose();
     this.slice.geometry.dispose();
     (this.slice.material as THREE.Material).dispose();
+    this.skyDome.geometry.dispose();
+    (this.skyDome.material as THREE.Material).dispose();
 
     this.controls.dispose();
     this.renderer.dispose();

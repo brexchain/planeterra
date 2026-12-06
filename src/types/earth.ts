@@ -30,9 +30,18 @@ export type TerrainMode =
   | 'reliefSlope'
   | 'infrared'
   | 'sight'
-  | 'magneticOnly';
+  | 'magneticOnly'
+  | 'weather';
 
-export type MagneticPresetId = 'twoRing' | 'equatorRing' | 'fourPoleDielectric';
+export type MagneticPresetId =
+  | 'twoRing'
+  | 'equatorRing'
+  | 'fourPoleDielectric'
+  | 'planeOfInertia'
+  | 'birkelandHelix'
+  | 'doubleTorusCell';
+
+export type HistoricalMapId = 'gleason1892' | 'tartaria1587' | 'antarctica1570';
 
 export type MagneticFlowMode = 'dc' | 'ac';
 
@@ -41,6 +50,108 @@ export type FlipAxis = 'x' | 'z';
 export type CernMagneticMode = 'oneRing' | 'twoNested' | 'fourPole';
 
 export type RideSpeedMode = 'real' | 'day' | 'ana' | null;
+
+export interface FlightStop {
+  iata: string;
+  city: string;
+  country: string;
+  lon: number;
+  lat: number;
+}
+
+export interface FlightRoute {
+  id: string;
+  code: string;
+  name: string;
+  aircraft: string;
+  cruiseKmh: number;
+  cruiseAltM: number;
+  color: string;
+  flatNote: string;
+  stops: FlightStop[];
+}
+
+export interface FlightSnapshot {
+  activeRouteId: string;
+  playing: boolean;
+  speedMult: number;
+  progress: number;
+  cockpitView: boolean;
+  exaggeratedAlt: boolean;
+  curLat: number;
+  curLon: number;
+  curAltM: number;
+  curSpeedKmh: number;
+  headingDeg: number;
+  legIndex: number;
+  legLabel: string;
+  totalKm: number;
+  flownKm: number;
+}
+
+export type WeatherCloudForm =
+  | 'clear'
+  | 'cirrus'
+  | 'altostratus'
+  | 'cumulus'
+  | 'stratus'
+  | 'nimbostratus'
+  | 'cumulonimbus';
+
+export type WeatherPrecipKind =
+  | 'none'
+  | 'drizzle'
+  | 'lightRain'
+  | 'heavyRain'
+  | 'lightSnow'
+  | 'heavySnow'
+  | 'thunderstorm';
+
+export interface WeatherStationLive {
+  id: string;
+  name: string;
+  region: string;
+  lat: number;
+  lon: number;
+  elevationM: number;
+  tempC: number;
+  humidityPct: number;
+  pressureHpa: number;
+  windKmh: number;
+  windDirDeg: number;
+  wind80mKmh: number;
+  wind80mDirDeg: number;
+  cloudTotalPct: number;
+  cloudLowPct: number;
+  cloudMidPct: number;
+  cloudHighPct: number;
+  precipMm: number;
+  rainMm: number;
+  snowCm: number;
+  wmoCode: number;
+  wmoLabel: string;
+  cloudForm: WeatherCloudForm;
+  cloudName: string;
+  cloudCode: string;
+  cloudBaseM: number;
+  cloudTopM: number;
+  precipKind: WeatherPrecipKind;
+}
+
+export interface WeatherSnapshot {
+  status: 'idle' | 'loading' | 'live' | 'error';
+  lastUpdatedIso: string | null;
+  errorText: string | null;
+  playing: boolean;
+  speedMult: number;
+  realAltMode: boolean;
+  showLowClouds: boolean;
+  showMidClouds: boolean;
+  showHighClouds: boolean;
+  showPrecip: boolean;
+  selectedStationId: string;
+  stations: WeatherStationLive[];
+}
 
 export interface PresetDefinition {
   id: string;
@@ -89,6 +200,38 @@ export interface ContextMenuState {
   v: number;
 }
 
+export type DisasterKind = 'earthquake' | 'volcano';
+
+export interface DisasterEvent {
+  id: string;
+  kind: DisasterKind;
+  title: string;
+  place: string;
+  lat: number;
+  lon: number;
+  timeMs: number | null;
+  dateLabel: string;
+  magnitude: number | null;
+  depthKm: number | null;
+  elevationM: number | null;
+  tsunami: boolean;
+  ringOfFire: boolean;
+  statusText: string;
+  url?: string;
+}
+
+export interface DisasterSnapshot {
+  status: 'idle' | 'loading' | 'live' | 'error';
+  lastUpdatedIso: string | null;
+  errorText: string | null;
+  showRingOfFire: boolean;
+  showEarthquakes: boolean;
+  showVolcanoes: boolean;
+  selectedId: string | null;
+  earthquakes: DisasterEvent[];
+  volcanoes: DisasterEvent[];
+}
+
 export interface LayerToggles {
   water: boolean;
   flatOceans: boolean;
@@ -103,6 +246,14 @@ export interface LayerToggles {
   magLines: boolean;
   magDots: boolean;
   magRings: boolean;
+  seaDots: boolean;
+  seaLines: boolean;
+  flightRoutes: boolean;
+  weatherClouds: boolean;
+  disasters: boolean;
+  historyMap: boolean;
+  aurora: boolean;
+  legend: boolean;
   seasonalSnow: boolean;
   sunTrack: boolean;
   coffeeCup: boolean;
@@ -121,6 +272,13 @@ export interface EngineSnapshot {
   magneticPreset: MagneticPresetId;
   magneticFlowMode: MagneticFlowMode;
   magnetismEnabled: boolean;
+  magDotScale: number;
+  magLineWidth: number;
+  auroraIntensity: number;
+  auroraMinLatDeg: number;
+  auroraMaxLatDeg: number;
+  historyMapId: HistoricalMapId;
+  historyMapOpacity: number;
   cernActive: boolean;
   cernMode: CernMagneticMode;
   cernVortexTwist: boolean;
@@ -171,4 +329,7 @@ export interface EngineSnapshot {
   activeEclipseId: string | null;
   layers: LayerToggles;
   ruler: RulerState;
+  flight: FlightSnapshot;
+  weather: WeatherSnapshot;
+  disasters: DisasterSnapshot;
 }

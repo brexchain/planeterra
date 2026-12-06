@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Ruler, Trash2, Undo2 } from 'lucide-react';
+import { Check, Ruler, Trash2, Undo2, X } from 'lucide-react';
 import { RulerState } from '../types/earth';
 
 interface RulerHudProps {
@@ -23,7 +23,7 @@ export const RulerHud: React.FC<RulerHudProps> = ({
 
   return (
     <div
-      className="w-fit max-w-full bg-[#0a1120]/72 border border-teal-400/35 rounded-xl px-4 py-2 shadow-xl pointer-events-auto"
+      className="w-fit max-w-full bg-[#0a1120]/76 backdrop-blur-sm border border-teal-400/35 rounded-xl px-4 py-2 shadow-xl pointer-events-auto"
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -78,6 +78,18 @@ export const RulerHud: React.FC<RulerHudProps> = ({
           >
             <Trash2 className="w-3 h-3" />
             Clear
+          </button>
+          <button
+            type="button"
+            title="Close Distance Ruler"
+            aria-label="Close Distance Ruler"
+            onClick={(e) => {
+              onClear();
+              blurOnDone(e);
+            }}
+            className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>

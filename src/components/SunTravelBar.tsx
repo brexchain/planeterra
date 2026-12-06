@@ -4,7 +4,6 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
-  EyeOff,
   FastForward,
   Moon,
   Pause,
@@ -12,6 +11,7 @@ import {
   Rewind,
   Square,
   Sun,
+  X,
 } from 'lucide-react';
 import { useSwipeAway } from '../hooks/useSwipeAway';
 import { EngineSnapshot, RideSpeedMode } from '../types/earth';
@@ -305,15 +305,15 @@ export const SunTravelBar: React.FC<SunTravelBarProps> = ({
             </button>
             <button
               type="button"
-              title="Hide Sun Travel bar (recall via Navigator or Right-Click)"
+              title="Close Sun Travel bar (recall via Navigator or Right-Click)"
+              aria-label="Close Sun Travel bar"
               onClick={(e) => {
                 onHide();
                 blurOnDone(e);
               }}
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10.5px] bg-slate-800/75 text-slate-300 border border-slate-600/50 rounded hover:border-rose-400 hover:text-rose-200 cursor-pointer"
+              className="inline-flex items-center justify-center p-1 text-[10.5px] bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white rounded-md cursor-pointer transition-colors"
             >
-              <EyeOff className="w-3 h-3" />
-              Hide
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>

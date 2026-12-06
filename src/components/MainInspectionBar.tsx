@@ -2,12 +2,14 @@ import React from 'react';
 import {
   CalendarClock,
   ChevronDown,
+  Cloud,
   Eye,
-  EyeOff,
   Globe2,
   MapPin,
   Mountain,
+  Plane,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { LIDAR_ARCHAEOLOGY_SITES } from '../data/lidarSites';
 import { CITIES_BY_CONTINENT, PEAKS, TRENCHES } from '../data/places';
@@ -19,6 +21,8 @@ interface MainInspectionBarProps {
   snap: EngineSnapshot;
   visible: boolean;
   drawerOpen: boolean;
+  flightHudOpen: boolean;
+  weatherPanelOpen: boolean;
   onShow: () => void;
   onHide: () => void;
   onSetMode: (mode: TerrainMode) => void;
@@ -28,6 +32,8 @@ interface MainInspectionBarProps {
   onGlobeBodyView: (which: 'moon' | 'sun') => void;
   onCameraPresetView: (v: 'top' | 'tilt' | 'edge') => void;
   onToggleEyeView: () => void;
+  onToggleFlightHud: () => void;
+  onToggleWeatherPanel: () => void;
   onUndoRuler: () => void;
   onFinishRulerPlacing: () => void;
   onClearRuler: () => void;
@@ -35,6 +41,7 @@ interface MainInspectionBarProps {
 
 const INSPECTION_MODES: Array<{ id: TerrainMode; label: string }> = [
   { id: 'terrain', label: 'Terrain' },
+  { id: 'weather', label: 'Weather' },
   { id: 'lidarXray', label: 'LiDAR X-Ray' },
   { id: 'bathymetry', label: 'Sea Depths' },
   { id: 'reliefSlope', label: 'Slope Relief' },
@@ -47,6 +54,8 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
   snap,
   visible,
   drawerOpen,
+  flightHudOpen,
+  weatherPanelOpen,
   onShow,
   onHide,
   onSetMode,
@@ -56,6 +65,8 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
   onGlobeBodyView,
   onCameraPresetView,
   onToggleEyeView,
+  onToggleFlightHud,
+  onToggleWeatherPanel,
   onUndoRuler,
   onFinishRulerPlacing,
   onClearRuler,
@@ -81,7 +92,7 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
     return (
       <div
         className={`fixed top-2.5 z-20 flex flex-col items-center gap-1.5 pointer-events-none transition-[left] duration-200 ${
-          drawerOpen ? 'left-[324px] right-[118px]' : 'left-1/2 -translate-x-1/2'
+          drawerOpen ? 'left-[348px] right-[118px]' : 'left-1/2 -translate-x-1/2'
         }`}
       >
         <button
@@ -118,7 +129,7 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
     <div
       className={`fixed top-2.5 sm:top-3 z-20 flex flex-col items-center gap-1.5 pointer-events-none transition-[left] duration-200 ${
         drawerOpen
-          ? 'left-2 right-2 md:left-[324px] md:right-[118px]'
+          ? 'left-2 right-2 md:left-[348px] md:right-[118px]'
           : 'left-2 right-[108px] sm:left-4 sm:right-[118px]'
       }`}
     >
@@ -166,15 +177,15 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
           </span>
           <button
             type="button"
-            title="Hide top bar (or swipe left/right)"
+            title="Close top bar (or swipe left/right)"
+            aria-label="Close Main Inspection Bar"
             onClick={(e) => {
               onHide();
               blurOnDone(e);
             }}
-            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-600/50 text-[10px] text-slate-300 hover:text-white hover:border-rose-400 cursor-pointer ml-0.5"
+            className="inline-flex items-center justify-center p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer ml-1 transition-colors"
           >
-            <EyeOff className="w-3 h-3" />
-            <span className="hidden sm:inline">Hide</span>
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
@@ -198,11 +209,13 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
                   active
                     ? m.id === 'magneticOnly'
                       ? 'bg-sky-600/90 text-white border-sky-400'
-                      : m.id === 'lidarXray'
-                        ? 'bg-teal-600/90 text-white border-teal-400'
-                        : m.id === 'bathymetry'
-                          ? 'bg-indigo-600/90 text-white border-indigo-400'
-                          : 'bg-emerald-600/90 text-white border-emerald-400'
+                      : m.id === 'weather'
+                        ? 'bg-cyan-600/90 text-white border-cyan-400'
+                        : m.id === 'lidarXray'
+                          ? 'bg-teal-600/90 text-white border-teal-400'
+                          : m.id === 'bathymetry'
+                            ? 'bg-indigo-600/90 text-white border-indigo-400'
+                            : 'bg-emerald-600/90 text-white border-emerald-400'
                     : 'bg-slate-800/75 text-slate-300 border-slate-600/40 hover:text-white hover:border-slate-400'
                 }`}
               >
@@ -227,7 +240,7 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
             }`}
           >
             <Globe2 className="w-3 h-3" />
-            {snap.globeMode ? 'Disk' : 'Globe'}
+            {snap.globeMode ? 'Disk' : 'Glober'}
           </button>
 
           <button
@@ -304,6 +317,40 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
             }`}
           >
             {snap.eyeView ? 'Orbit' : 'Eye View'}
+          </button>
+
+          <button
+            type="button"
+            title="Toggle 10 Commercial Routes & Cockpit Flight View"
+            onClick={(e) => {
+              onToggleFlightHud();
+              blurOnDone(e);
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium whitespace-nowrap cursor-pointer transition-colors ${
+              flightHudOpen || snap.layers.flightRoutes || snap.flight.cockpitView
+                ? 'bg-sky-600/90 text-white border-sky-400'
+                : 'bg-slate-800/75 text-sky-200 border-sky-500/40 hover:border-sky-400'
+            }`}
+          >
+            <Plane className="w-3 h-3" />
+            {snap.flight.cockpitView ? 'Cockpit' : 'Flights'}
+          </button>
+
+          <button
+            type="button"
+            title="Toggle Live Global Weather & 3D Clouds Panel"
+            onClick={(e) => {
+              onToggleWeatherPanel();
+              blurOnDone(e);
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium whitespace-nowrap cursor-pointer transition-colors ${
+              weatherPanelOpen || snap.layers.weatherClouds || snap.mode === 'weather'
+                ? 'bg-cyan-600/90 text-white border-cyan-400'
+                : 'bg-slate-800/75 text-cyan-200 border-cyan-500/40 hover:border-cyan-400'
+            }`}
+          >
+            <Cloud className="w-3 h-3" />
+            Weather
           </button>
 
           <span aria-hidden="true" className="text-slate-600 hidden sm:inline">

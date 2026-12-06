@@ -1,28 +1,37 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
+  Cloud,
   Compass,
   Eclipse,
   Eye,
+  Flame,
   Globe2,
   Info,
   Magnet,
   MapPin,
   Moon,
+  Plane,
   RefreshCw,
+  ScrollText,
   SlidersHorizontal,
+  Sparkles,
   Sun,
+  Waves,
+  X,
 } from 'lucide-react';
 import { useSwipeAway } from '../hooks/useSwipeAway';
 import { ECLIPSES } from '../data/eclipses';
 import { LIDAR_ARCHAEOLOGY_SITES } from '../data/lidarSites';
 import { CITIES_BY_CONTINENT, PEAKS, PRESETS, TRENCHES } from '../data/places';
+import { HISTORICAL_MAPS } from '../engine/historicalMaps';
 import {
   CernMagneticMode,
   EclipseEntry,
   EngineSnapshot,
+  HistoricalMapId,
   LayerToggles,
   MagneticFlowMode,
   MagneticPresetId,
@@ -34,6 +43,10 @@ interface ControlDrawerProps {
   open: boolean;
   onToggleOpen: () => void;
   snap: EngineSnapshot;
+  flightHudOpen: boolean;
+  weatherPanelOpen: boolean;
+  onToggleFlightHud: () => void;
+  onToggleWeatherPanel: () => void;
   onSelectPlace: (placeId: string) => void;
   onApplyPreset: (presetId: string) => void;
   onSelectEclipse: (eclipse: EclipseEntry) => void;
@@ -42,6 +55,12 @@ interface ControlDrawerProps {
   onSetMagnetismEnabled: (enabled: boolean) => void;
   onSetMagneticPreset: (preset: MagneticPresetId) => void;
   onSetMagneticFlowMode: (mode: MagneticFlowMode) => void;
+  onSetMagDotScale: (scale: number) => void;
+  onSetMagLineWidth: (width: number) => void;
+  onSetAuroraIntensity: (intensity: number) => void;
+  onSetHistoryMap: (id: HistoricalMapId) => void;
+  onSetHistoryMapOpacity: (opacity: number) => void;
+  onFocusHistoryLandmark: (lat: number, lon: number, label: string) => void;
   onSetCernActive: (active: boolean) => void;
   onSetCernMode: (mode: CernMagneticMode) => void;
   onSetExaggeration: (v: number) => void;
@@ -56,12 +75,20 @@ interface ControlDrawerProps {
   onToggleEyeView: () => void;
   onReversePolarity: () => void;
   onOpenImpressum: () => void;
+  onRefreshDisasters: () => void;
+  onSetDisasterFilters: (opts: { ringOfFire?: boolean; earthquakes?: boolean; volcanoes?: boolean }) => void;
+  onSelectDisaster: (id: string) => void;
+  onFocusRingOfFire: () => void;
 }
 
 export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   open,
   onToggleOpen,
   snap,
+  flightHudOpen,
+  weatherPanelOpen,
+  onToggleFlightHud,
+  onToggleWeatherPanel,
   onSelectPlace,
   onApplyPreset,
   onSelectEclipse,
@@ -70,6 +97,12 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   onSetMagnetismEnabled,
   onSetMagneticPreset,
   onSetMagneticFlowMode,
+  onSetMagDotScale,
+  onSetMagLineWidth,
+  onSetAuroraIntensity,
+  onSetHistoryMap,
+  onSetHistoryMapOpacity,
+  onFocusHistoryLandmark,
   onSetCernActive,
   onSetCernMode,
   onSetExaggeration,
@@ -84,11 +117,16 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   onToggleEyeView,
   onReversePolarity,
   onOpenImpressum,
+  onRefreshDisasters,
+  onSetDisasterFilters,
+  onSelectDisaster,
+  onFocusRingOfFire,
 }) => {
-  const [activeTab, setActiveTab] = useState<'explore' | 'eclipses' | 'lunar'>('explore');
+  const [activeTab, setActiveTab] = useState<'explore' | 'disasters' | 'history' | 'eclipses' | 'lunar'>('explore');
   const [presetTab, setPresetTab] = useState<'scenic' | 'antarctica' | 'phenomena' | 'eclipse'>('scenic');
   const [presetsOpen, setPresetsOpen] = useState(true);
   const [eclipseKindFilter, setEclipseKindFilter] = useState<'all' | 'solar' | 'lunar'>('all');
+  const [disasterListFilter, setDisasterListFilter] = useState<'all' | 'earthquake' | 'volcano' | 'ringOfFire'>('all');
 
   const blurOnDone = (e: React.SyntheticEvent<HTMLElement>) => {
     (e.currentTarget as HTMLElement).blur();
@@ -158,11 +196,21 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   const inInvisibleZone = snap.sunMoonSepDeg < 14;
   const phaseAngleDeg = snap.lunarElongDeg;
 
+  const disasterItems = useMemo(() => {
+    const combined = [...snap.disasters.earthquakes, ...snap.disasters.volcanoes];
+    return combined.filter((ev) => {
+      if (disasterListFilter === 'earthquake') return ev.kind === 'earthquake';
+      if (disasterListFilter === 'volcano') return ev.kind === 'volcano';
+      if (disasterListFilter === 'ringOfFire') return ev.ringOfFire;
+      return true;
+    });
+  }, [snap.disasters.earthquakes, snap.disasters.volcanoes, disasterListFilter]);
+
   return (
     <aside
       style={swipeStyle}
       {...swipeProps}
-      className="fixed top-3 left-2 sm:left-3 z-20 w-[min(306px,calc(100vw-16px))] max-h-[calc(100vh-195px)] md:max-h-[calc(100vh-148px)] flex flex-col bg-[#0a1120]/80 backdrop-blur-sm border border-slate-400/20 rounded-xl shadow-2xl pointer-events-auto touch-pan-y"
+      className="fixed top-3 left-2 sm:left-3 z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-195px)] md:max-h-[calc(100vh-148px)] flex flex-col bg-[#0a1120]/80 backdrop-blur-sm border border-slate-400/20 rounded-xl shadow-2xl pointer-events-auto touch-pan-y"
       onPointerDown={(e) => {
         e.stopPropagation();
         swipeProps.onPointerDown(e);
@@ -193,28 +241,28 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
           </button>
           <button
             type="button"
-            title="Minimize menu (H)"
+            title="Close Controls Menu (H)"
+            aria-label="Close Controls Menu"
             onClick={(e) => {
               onToggleOpen();
               blurOnDone(e);
             }}
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-slate-300 bg-slate-800/70 border border-slate-600/40 rounded-md hover:border-slate-400 cursor-pointer"
+            className="inline-flex items-center justify-center p-1 text-xs bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white rounded-md cursor-pointer transition-colors"
           >
-            <ChevronLeft className="w-3.5 h-3.5" />
-            Hide
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      {/* Primary Menu Tabs: Explore | 100% Eclipses | Lunar Phases */}
-      <div className="grid grid-cols-3 gap-1 p-1.5 border-b border-slate-400/15 bg-slate-900/50 shrink-0">
+      {/* Primary Menu Tabs: Explore | Disasters | History | Eclipses | Lunar */}
+      <div className="grid grid-cols-5 gap-0.5 p-1.5 border-b border-slate-400/15 bg-slate-900/50 shrink-0">
         <button
           type="button"
           onClick={(e) => {
             setActiveTab('explore');
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'explore'
               ? 'bg-sky-600/85 text-white border border-sky-400/70'
               : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
@@ -226,10 +274,43 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
         <button
           type="button"
           onClick={(e) => {
+            setActiveTab('disasters');
+            if (!snap.layers.disasters) {
+              onSetLayer('disasters', true);
+            }
+            blurOnDone(e);
+          }}
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'disasters'
+              ? 'bg-orange-600/90 text-white border border-orange-400/80'
+              : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
+          }`}
+        >
+          <Flame className="w-3 h-3 shrink-0" />
+          Quakes
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            setActiveTab('history');
+            blurOnDone(e);
+          }}
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'history'
+              ? 'bg-amber-600/90 text-white border border-amber-400/70'
+              : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
+          }`}
+        >
+          <ScrollText className="w-3 h-3 shrink-0" />
+          History
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
             setActiveTab('eclipses');
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'eclipses'
               ? 'bg-amber-500 text-slate-950 border border-amber-300'
               : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
@@ -244,19 +325,411 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             setActiveTab('lunar');
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'lunar'
               ? 'bg-indigo-500 text-white border border-indigo-300'
               : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
           }`}
         >
           <Moon className="w-3 h-3 shrink-0" />
-          Lunar Phases
+          Lunar
         </button>
       </div>
 
       {/* Tab Body */}
-      {activeTab === 'lunar' ? (
+      {activeTab === 'disasters' ? (
+        <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-3 text-xs">
+          {/* Header & Live USGS Status */}
+          <div className="p-2.5 rounded-lg bg-slate-900/85 border border-orange-500/40 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold text-orange-300 uppercase tracking-wider">
+                  World Disasters &amp; Ring of Fire
+                </div>
+                <div className="text-[10.5px] font-mono-tabular text-slate-400 mt-0.5">
+                  {snap.disasters.status === 'live'
+                    ? `USGS Live M4.5+ · ${snap.disasters.earthquakes.length} quakes · ${snap.disasters.volcanoes.length} volcanoes`
+                    : snap.disasters.status === 'loading'
+                      ? 'Fetching live USGS GeoJSON feed…'
+                      : snap.disasters.status === 'error'
+                        ? 'USGS feed unavailable'
+                        : 'Click Enable to load live seismic feed'}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  title="Refresh live USGS earthquakes"
+                  onClick={(e) => {
+                    onRefreshDisasters();
+                    blurOnDone(e);
+                  }}
+                  className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-600/60 text-orange-200 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${snap.disasters.status === 'loading' ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    onSetLayer('disasters', !snap.layers.disasters);
+                    blurOnDone(e);
+                  }}
+                  className={`px-2 py-1 rounded-md border text-[10.5px] font-semibold cursor-pointer ${
+                    snap.layers.disasters
+                      ? 'bg-orange-500 text-slate-950 border-orange-300'
+                      : 'bg-slate-800 text-slate-200 border-slate-600/60'
+                  }`}
+                >
+                  {snap.layers.disasters ? '✓ Layer On' : 'Enable'}
+                </button>
+              </div>
+            </div>
+
+            {snap.disasters.status === 'error' && (
+              <div className="p-2 rounded bg-rose-950/60 border border-rose-400/50 text-[10.5px] text-rose-100">
+                {snap.disasters.errorText ?? 'Could not fetch USGS earthquakes.'}
+              </div>
+            )}
+
+            {/* 3D Sub-layer toggles */}
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  onSetDisasterFilters({ ringOfFire: !snap.disasters.showRingOfFire });
+                  blurOnDone(e);
+                }}
+                className={`py-1 px-1.5 rounded border text-[10px] font-medium cursor-pointer truncate ${
+                  snap.disasters.showRingOfFire
+                    ? 'bg-orange-600/35 border-orange-400 text-orange-100'
+                    : 'bg-slate-800/70 border-slate-600/40 text-slate-400'
+                }`}
+              >
+                {snap.disasters.showRingOfFire ? '✓ ' : ''}Ring of Fire
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onSetDisasterFilters({ earthquakes: !snap.disasters.showEarthquakes });
+                  blurOnDone(e);
+                }}
+                className={`py-1 px-1.5 rounded border text-[10px] font-medium cursor-pointer truncate ${
+                  snap.disasters.showEarthquakes
+                    ? 'bg-amber-600/35 border-amber-400 text-amber-100'
+                    : 'bg-slate-800/70 border-slate-600/40 text-slate-400'
+                }`}
+              >
+                {snap.disasters.showEarthquakes ? '✓ ' : ''}Quakes ◆
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onSetDisasterFilters({ volcanoes: !snap.disasters.showVolcanoes });
+                  blurOnDone(e);
+                }}
+                className={`py-1 px-1.5 rounded border text-[10px] font-medium cursor-pointer truncate ${
+                  snap.disasters.showVolcanoes
+                    ? 'bg-rose-600/35 border-rose-400 text-rose-100'
+                    : 'bg-slate-800/70 border-slate-600/40 text-slate-400'
+                }`}
+              >
+                {snap.disasters.showVolcanoes ? '✓ ' : ''}Volcanoes ▲
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  onFocusRingOfFire();
+                  blurOnDone(e);
+                }}
+                className="py-1 px-2 rounded border border-orange-400/60 bg-orange-500/20 text-orange-100 hover:bg-orange-500/30 text-[10.5px] font-semibold cursor-pointer"
+              >
+                Focus Pacific Ring
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleGlobe();
+                  blurOnDone(e);
+                }}
+                className={`py-1 px-2 rounded border text-[10.5px] font-semibold cursor-pointer ${
+                  snap.globeMode
+                    ? 'bg-sky-600/80 border-sky-400 text-white'
+                    : 'bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-sky-400'
+                }`}
+              >
+                {snap.globeMode ? 'Compare on Disk' : 'Compare on Glober'}
+              </button>
+            </div>
+          </div>
+
+          {/* 3D Map Symbol Legend */}
+          <div className="px-2.5 py-2 rounded-lg bg-slate-900/60 border border-slate-700/50 text-[10.5px] text-slate-300 space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="text-amber-300 font-bold">◆</span> M4.5–5.9 ·{' '}
+                <span className="text-orange-400 font-bold">◆</span> M6+ ·{' '}
+                <span className="text-rose-400 font-bold">◆</span> M7+
+              </span>
+              <span className="text-slate-400">Click marker for details</span>
+            </div>
+            <div className="flex items-center justify-between text-slate-400">
+              <span>
+                <span className="text-orange-500 font-bold">▲</span> Active Volcano Caldera
+              </span>
+              <span>
+                <span className="text-orange-400">──</span> Ring of Fire Arc
+              </span>
+            </div>
+          </div>
+
+          {/* List Filter */}
+          <div className="grid grid-cols-4 gap-1">
+            {(
+              [
+                ['all', 'All'],
+                ['earthquake', 'Quakes'],
+                ['volcano', 'Volcanoes'],
+                ['ringOfFire', 'Pacific Ring'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={(e) => {
+                  setDisasterListFilter(k);
+                  blurOnDone(e);
+                }}
+                className={`py-1 px-1 rounded border text-[10px] font-medium cursor-pointer truncate ${
+                  disasterListFilter === k
+                    ? 'bg-orange-500/30 border-orange-400 text-orange-100 font-semibold'
+                    : 'bg-slate-800/70 border-slate-600/40 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          {/* Scrollable Events List */}
+          <div className="space-y-1.5 max-h-[340px] overflow-y-auto drawer-scroll pr-0.5">
+            {disasterItems.map((ev) => {
+              const isSel = snap.disasters.selectedId === ev.id;
+              const isQuake = ev.kind === 'earthquake';
+              return (
+                <button
+                  key={ev.id}
+                  type="button"
+                  onClick={(e) => {
+                    onSelectDisaster(ev.id);
+                    blurOnDone(e);
+                  }}
+                  className={`w-full text-left p-2 rounded-lg border transition-colors cursor-pointer ${
+                    isSel
+                      ? 'bg-orange-500/20 border-orange-400 text-white'
+                      : 'bg-slate-800/65 border-slate-600/40 text-slate-200 hover:border-orange-400/60'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-semibold text-[11px] leading-snug inline-flex items-center gap-1.5 min-w-0">
+                      {isQuake ? (
+                        <Activity className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      ) : (
+                        <Flame className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                      )}
+                      <span className="truncate">{ev.title}</span>
+                    </span>
+                    {ev.tsunami && (
+                      <span title="Tsunami alert" className="shrink-0">
+                        <Waves className="w-3.5 h-3.5 text-sky-300" />
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 flex items-center justify-between text-[10px] font-mono-tabular text-sky-300">
+                    <span>{ev.dateLabel}</span>
+                    <span className={ev.ringOfFire ? 'text-orange-300 font-sans' : 'text-slate-400 font-sans'}>
+                      {ev.ringOfFire ? 'Ring of Fire' : 'Global Belt'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                    {ev.statusText} · {ev.lat.toFixed(1)}°, {ev.lon.toFixed(1)}°
+                  </div>
+                </button>
+              );
+            })}
+            {disasterItems.length === 0 && (
+              <div className="text-center py-4 text-[11px] text-slate-400">
+                {snap.disasters.status === 'loading'
+                  ? 'Loading live USGS global earthquakes…'
+                  : 'No disaster events match this filter.'}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : activeTab === 'history' ? (
+        <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-3 text-xs">
+          {(() => {
+            const activeMap =
+              HISTORICAL_MAPS.find((m) => m.id === snap.historyMapId) ?? HISTORICAL_MAPS[0];
+            return (
+              <>
+                <div className="p-2.5 rounded-lg bg-slate-900/85 border border-amber-500/35 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-semibold text-amber-300 uppercase tracking-wider">
+                        Cartographic Accuracy Layer
+                      </div>
+                      <div className="text-[11px] text-slate-300 mt-0.5">
+                        1:1 azimuthal overlay on live DEM relief
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        onSetLayer('historyMap', !snap.layers.historyMap);
+                        blurOnDone(e);
+                      }}
+                      className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                        snap.layers.historyMap
+                          ? 'bg-amber-500 text-slate-950 border-amber-300'
+                          : 'bg-slate-800 text-slate-200 border-slate-600/60 hover:border-amber-400'
+                      }`}
+                    >
+                      {snap.layers.historyMap ? '✓ Active' : 'Enable Layer'}
+                    </button>
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-[11px] text-slate-300 mb-0.5">
+                      <span>Map Layer Opacity</span>
+                      <span className="font-mono-tabular text-amber-300">
+                        {Math.round(snap.historyMapOpacity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={100}
+                      step={5}
+                      value={Math.round(snap.historyMapOpacity * 100)}
+                      onChange={(e) => onSetHistoryMapOpacity(Number(e.target.value) / 100)}
+                      onPointerUp={blurOnDone}
+                      className="w-full accent-amber-400 h-1.5 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        onToggleGlobe();
+                        blurOnDone(e);
+                      }}
+                      className={`py-1 px-2 rounded border text-[11px] font-medium cursor-pointer ${
+                        snap.globeMode
+                          ? 'bg-sky-600/80 border-sky-400 text-white'
+                          : 'bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-sky-400'
+                      }`}
+                    >
+                      {snap.globeMode ? 'Compare on Disk' : 'Compare on Glober'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        onSetLayer('graticule', !snap.layers.graticule);
+                        blurOnDone(e);
+                      }}
+                      className={`py-1 px-2 rounded border text-[11px] font-medium cursor-pointer ${
+                        snap.layers.graticule
+                          ? 'bg-emerald-600/30 border-emerald-400/60 text-emerald-100'
+                          : 'bg-slate-800/80 border-slate-600/50 text-slate-300'
+                      }`}
+                    >
+                      {snap.layers.graticule ? '✓ Lat/Lon Grid' : 'Lat/Lon Grid'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Historical Map Selector */}
+                <section className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-300">
+                    Historical World Maps
+                  </div>
+                  <div className="space-y-1.5">
+                    {HISTORICAL_MAPS.map((m) => {
+                      const selected = snap.historyMapId === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={(e) => {
+                            onSetHistoryMap(m.id);
+                            blurOnDone(e);
+                          }}
+                          className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                            selected
+                              ? 'bg-amber-500/18 border-amber-400 text-amber-50'
+                              : 'bg-slate-800/65 border-slate-600/40 text-slate-200 hover:border-amber-400/60'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[11.5px]">{m.title}</span>
+                            <span className="font-mono-tabular text-[10px] text-amber-300 shrink-0">
+                              {m.year}
+                            </span>
+                          </div>
+                          <div className="text-[10.5px] text-sky-300 mt-0.5">{m.cartographer}</div>
+                          <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">
+                            {m.projectionNote}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* Active Map Notes & Clickable Accuracy Landmarks */}
+                <section className="p-2.5 rounded-lg bg-slate-800/60 border border-slate-600/40 space-y-2">
+                  <div className="text-[11px] font-semibold text-amber-300">
+                    {activeMap.shortLabel} · Detail &amp; Relief Check
+                  </div>
+                  <p className="text-[10.5px] text-slate-300 leading-relaxed">
+                    {activeMap.accuracySummary}
+                  </p>
+                  <div className="space-y-1 pt-1">
+                    {activeMap.landmarks.map((lm) => (
+                      <button
+                        key={lm.id}
+                        type="button"
+                        onClick={(e) => {
+                          onFocusHistoryLandmark(lm.lat, lm.lon, `${activeMap.shortLabel} · ${lm.name}`);
+                          blurOnDone(e);
+                        }}
+                        className="w-full text-left px-2 py-1.5 rounded bg-slate-900/75 border border-slate-600/40 hover:border-amber-400/70 cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold text-amber-100">
+                          <span className="inline-flex items-center gap-1 truncate">
+                            <MapPin className="w-3 h-3 text-amber-300 shrink-0" />
+                            {lm.name}
+                          </span>
+                          <span className="font-mono-tabular text-[10px] text-slate-400 shrink-0">
+                            {lm.lat.toFixed(1)}°, {lm.lon.toFixed(1)}°
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">
+                          {lm.note}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              </>
+            );
+          })()}
+        </div>
+      ) : activeTab === 'lunar' ? (
         <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-3.5 text-xs">
           {/* Live Lunar Cycle Card */}
           <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-600/40 space-y-2">
@@ -550,6 +1023,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
               {(
                 [
                   ['terrain', 'Terrain'],
+                  ['weather', 'Weather & Clouds'],
                   ['lidarXray', 'LiDAR X-Ray'],
                   ['bathymetry', 'Sea Depths'],
                   ['reliefSlope', 'Slope Relief'],
@@ -569,11 +1043,13 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                     snap.mode === m
                       ? m === 'magneticOnly'
                         ? 'bg-sky-600/85 text-white border-sky-400'
-                        : m === 'lidarXray'
-                          ? 'bg-teal-600/90 text-white border-teal-400'
-                          : m === 'bathymetry'
-                            ? 'bg-indigo-600/90 text-white border-indigo-400'
-                            : 'bg-emerald-600/85 text-white border-emerald-400'
+                        : m === 'weather'
+                          ? 'bg-cyan-600/90 text-white border-cyan-400'
+                          : m === 'lidarXray'
+                            ? 'bg-teal-600/90 text-white border-teal-400'
+                            : m === 'bathymetry'
+                              ? 'bg-indigo-600/90 text-white border-indigo-400'
+                              : 'bg-emerald-600/85 text-white border-emerald-400'
                       : 'bg-slate-800/70 text-slate-200 border-slate-600/40 hover:border-slate-400'
                   }`}
                 >
@@ -681,7 +1157,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                 }`}
               >
                 <Globe2 className="w-3.5 h-3.5" />
-                {snap.globeMode ? 'Back to Flat Disk' : 'Globe Projection'}
+                {snap.globeMode ? 'Back to Flat Disk' : 'Glober'}
               </button>
               <button
                 type="button"
@@ -760,6 +1236,36 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                 {snap.eyeView ? 'Orbit' : 'Eye View'}
               </button>
             </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                onToggleFlightHud();
+                blurOnDone(e);
+              }}
+              className={`w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
+                flightHudOpen || snap.flight.cockpitView
+                  ? 'bg-sky-600/85 border-sky-400 text-white'
+                  : 'bg-slate-800/80 border-sky-500/45 text-sky-200 hover:border-sky-400'
+              }`}
+            >
+              <Plane className="w-3.5 h-3.5" />
+              {flightHudOpen ? 'Flight & Cockpit Panel Open' : '10 Commercial Flights & Cockpit View'}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                onToggleWeatherPanel();
+                blurOnDone(e);
+              }}
+              className={`w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
+                weatherPanelOpen || snap.mode === 'weather'
+                  ? 'bg-cyan-600/85 border-cyan-400 text-white'
+                  : 'bg-slate-800/80 border-cyan-500/45 text-cyan-200 hover:border-cyan-400'
+              }`}
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              {weatherPanelOpen ? 'Live Weather & Clouds Panel Open' : 'Live Weather & 3D Clouds Panel'}
+            </button>
           </section>
 
           {/* Go To Cities, Archaeological Sites, Peaks & Trenches */}
@@ -937,26 +1443,40 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
               </span>
             </div>
 
-            {/* Magnetism On/Off + Reverse Polarity */}
+            {/* Magnetism Display: Moving Dots (Std) / Lines / Off / Reverse */}
             <div className="grid grid-cols-3 gap-1.5">
               <button
                 type="button"
                 onClick={(e) => {
-                  onSetMagnetismEnabled(true);
+                  onSetLayer('magDots', !snap.layers.magDots);
                   blurOnDone(e);
                 }}
                 className={`py-1.5 px-2 rounded-md border font-semibold cursor-pointer ${
-                  snap.magnetismEnabled
+                  snap.layers.magDots
                     ? 'bg-sky-600/85 text-white border-sky-400'
                     : 'bg-slate-800/75 text-slate-300 border-slate-600/40 hover:border-slate-400'
                 }`}
               >
-                Mag On
+                {snap.layers.magDots ? '✓ Dots' : 'Dots'}
               </button>
               <button
                 type="button"
                 onClick={(e) => {
-                  onSetMagnetismEnabled(false);
+                  onSetLayer('magLines', !snap.layers.magLines);
+                  blurOnDone(e);
+                }}
+                className={`py-1.5 px-2 rounded-md border font-semibold cursor-pointer ${
+                  snap.layers.magLines
+                    ? 'bg-sky-600/85 text-white border-sky-400'
+                    : 'bg-slate-800/75 text-slate-300 border-slate-600/40 hover:border-slate-400'
+                }`}
+              >
+                {snap.layers.magLines ? '✓ Lines' : 'Lines'}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onSetMagnetismEnabled(!snap.magnetismEnabled);
                   blurOnDone(e);
                 }}
                 className={`py-1.5 px-2 rounded-md border font-semibold cursor-pointer ${
@@ -965,26 +1485,16 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                     : 'bg-slate-800/75 text-slate-300 border-slate-600/40 hover:border-slate-400'
                 }`}
               >
-                Mag Off
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  onReversePolarity();
-                  blurOnDone(e);
-                }}
-                className="py-1.5 px-2 bg-slate-800/80 text-slate-100 border border-slate-600/50 rounded-md hover:border-sky-400/70 font-medium cursor-pointer whitespace-nowrap"
-              >
-                {snap.polarityDir > 0 ? 'N → S' : 'S → N'}
+                {snap.magnetismEnabled ? 'Mag Off' : 'Off'}
               </button>
             </div>
 
-            {/* Magnetic Flow Mode: DC Toroidal Stream vs AC Up/Down Oscillation */}
-            <div className="grid grid-cols-2 gap-1">
+            {/* Flow Mode & Polarity */}
+            <div className="grid grid-cols-3 gap-1">
               {(
                 [
-                  ['dc', 'DC Torus Flow'],
-                  ['ac', 'AC Up / Down'],
+                  ['dc', 'DC Torus'],
+                  ['ac', 'AC Up/Dn'],
                 ] as const
               ).map(([fm, lbl]) => (
                 <button
@@ -1003,17 +1513,72 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                   {lbl}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={(e) => {
+                  onReversePolarity();
+                  blurOnDone(e);
+                }}
+                className="py-1 px-1.5 bg-slate-800/80 text-slate-100 border border-slate-600/50 rounded hover:border-sky-400/70 font-medium text-[10.5px] cursor-pointer whitespace-nowrap"
+              >
+                {snap.polarityDir > 0 ? 'N → S' : 'S → N'}
+              </button>
             </div>
 
-            {/* Magnetic Field Presets */}
+            {/* Dot Size & Line Thickness Customization */}
+            <div className="space-y-1.5 pt-1">
+              <div>
+                <div className="flex justify-between text-[10.5px] text-slate-300 mb-0.5">
+                  <span>Dot Size / Density</span>
+                  <span className="font-mono-tabular text-sky-300">
+                    {snap.magDotScale.toFixed(1)}×
+                    {snap.camDist >= 1350 ? ' · 30k km crisp' : ''}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.3}
+                  max={2.5}
+                  step={0.1}
+                  value={snap.magDotScale}
+                  onChange={(e) => onSetMagDotScale(Number(e.target.value))}
+                  onPointerUp={blurOnDone}
+                  className="w-full accent-sky-400 h-1.5 cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[10.5px] text-slate-300 mb-0.5">
+                  <span>Line Thickness</span>
+                  <span className="font-mono-tabular text-sky-300">
+                    {snap.magLineWidth.toFixed(1)}×
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.4}
+                  max={3.5}
+                  step={0.1}
+                  value={snap.magLineWidth}
+                  onChange={(e) => onSetMagLineWidth(Number(e.target.value))}
+                  onPointerUp={blurOnDone}
+                  className="w-full accent-sky-400 h-1.5 cursor-pointer"
+                />
+              </div>
+            </div>
+
+            {/* Magnetic Field Presets (6 Field Solutions incl. Big Apple Plane of Inertia) */}
             <div className="space-y-1">
               <div className="text-[10.5px] text-slate-400">Field Geometry Configuration</div>
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-2 gap-1">
                 {(
                   [
-                    ['twoRing', '2 Rings'],
-                    ['equatorRing', '1 Equator'],
+                    ['twoRing', '2 Rings (Coaxial)'],
+                    ['equatorRing', '1 Equator Ring'],
                     ['fourPoleDielectric', '4×90° Funnel'],
+                    ['planeOfInertia', 'Big Apple (Inertia)'],
+                    ['birkelandHelix', 'Birkeland Helix'],
+                    ['doubleTorusCell', 'Ferrocell 8-Lobe'],
                   ] as const
                 ).map(([id, lbl]) => (
                   <button
@@ -1034,6 +1599,52 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                 ))}
               </div>
             </div>
+
+            {/* Northern Lights (Arctic Aurora Oval synced with Magnetic Dots) */}
+            <div className="space-y-1.5 pt-1.5 border-t border-slate-700/40">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-300">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+                  Northern Lights (Aurora)
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    onSetLayer('aurora', !snap.layers.aurora);
+                    blurOnDone(e);
+                  }}
+                  className={`px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${
+                    snap.layers.aurora
+                      ? 'bg-emerald-600/85 border-emerald-400 text-white'
+                      : 'bg-slate-800/75 border-slate-600/50 text-slate-300 hover:border-emerald-400/70'
+                  }`}
+                >
+                  {snap.layers.aurora ? 'Active' : 'Off'}
+                </button>
+              </div>
+              <div>
+                <div className="flex justify-between text-[10.5px] text-slate-300 mb-0.5">
+                  <span>Arctic Oval Storm</span>
+                  <span className="font-mono-tabular text-emerald-300">
+                    {snap.auroraMinLatDeg}°N–{snap.auroraMaxLatDeg}°N
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={2.0}
+                  step={0.1}
+                  value={snap.auroraIntensity}
+                  onChange={(e) => onSetAuroraIntensity(Number(e.target.value))}
+                  onPointerUp={blurOnDone}
+                  className="w-full accent-emerald-400 h-1.5 cursor-pointer"
+                />
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  Colors sync with {snap.polarityDir > 0 ? 'N Blue → S Red' : 'S Red → N Blue'} &amp; White dot collisions
+                </div>
+              </div>
+            </div>
+
             {/* CERN LHC Localized Magnetic Engine */}
             <div className="space-y-1.5 pt-1.5 border-t border-slate-700/40">
               <div className="flex items-center justify-between gap-1.5">
@@ -1086,7 +1697,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
 
           {/* Layer Toggles */}
           <section className="space-y-1.5 pt-2 border-t border-slate-400/15">
-            <div className="text-[11px] font-semibold text-slate-300 mb-1">Layers & Labels</div>
+            <div className="text-[11px] font-semibold text-slate-300 mb-1">Layers &amp; Labels</div>
             <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[11px] text-slate-300">
               {(
                 [
@@ -1097,8 +1708,17 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                   ['sunMoon', 'Sun & moon'],
                   ['seasonalSnow', 'Seasonal snow'],
                   ['sunTrack', 'Sun year track'],
-                  ['magLines', 'Magnetic dots'],
+                  ['magDots', 'Magnetic dots'],
+                  ['magLines', 'Magnetic lines'],
                   ['magRings', 'Ring magnets'],
+                  ['aurora', 'Arctic aurora'],
+                  ['historyMap', 'History map layer'],
+                  ['seaDots', 'Sea depth dots'],
+                  ['seaLines', 'Sea depth lines'],
+                  ['flightRoutes', 'Flight routes'],
+                  ['weatherClouds', 'Live weather & clouds'],
+                  ['disasters', 'Quakes & Volcanoes'],
+                  ['legend', 'Dynamic legend'],
                   ['cityLabels', 'City labels'],
                   ['lidarLabels', 'LiDAR sites'],
                   ['peakLabels', 'Peak labels'],

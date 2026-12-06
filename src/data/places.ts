@@ -335,9 +335,21 @@ export const PRESETS: PresetDefinition[] = [
     group: 'phenomena',
   },
   {
+    id: 'magBigApple',
+    label: 'The Big Apple (Plane of Inertia)',
+    subtitle: 'Zoomed-out 30,000 km · Flat disk = Bloch inertia plane',
+    group: 'phenomena',
+  },
+  {
     id: 'magFourPole',
     label: '4-Magnet 90° Dielectric Funnel',
     subtitle: 'Antarctic funnels · Equator null · Pole torus axis',
+    group: 'phenomena',
+  },
+  {
+    id: 'auroraArctic',
+    label: 'Northern Lights · Arctic Oval',
+    subtitle: '62°N–74°N auroral curtains synced with N/S dots',
     group: 'phenomena',
   },
   {
