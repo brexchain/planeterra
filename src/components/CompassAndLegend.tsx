@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
-import { DISK_RAD, lonLatToPlaneXY, RAD_DEG } from '../engine/astronomy';
+import { DISK_RAD, formatSimUtc, lonLatToPlaneXY, RAD_DEG } from '../engine/astronomy';
 import { EngineSnapshot } from '../types/earth';
 
 interface CompassAndLegendProps {
@@ -43,9 +43,9 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
     const cx = W / 2;
     const cy = 136;
 
-    const dt = new Date(snap.simTimeMs);
-    const dateStr = dt.toISOString().slice(0, 10);
-    const timeStr = dt.toISOString().slice(11, 16) + ' UTC';
+    const utcFmt = formatSimUtc(snap.simTimeMs);
+    const dateStr = utcFmt.dateDisplay;
+    const timeStr = utcFmt.timeDisplay;
 
     cc.clearRect(0, 0, W, H);
     cc.fillStyle = '#0a1120';

@@ -213,42 +213,36 @@ export function createAuroraSystem(): AuroraSystem {
         float u = vUv.x * 6.2831853;
         float h = vUv.y;
 
-        // Vertical magnetic field-aligned curtain ray striations
+        // Vertical magnetic field-aligned curtain ray striations with crisp dark gaps
         float ray1 = 0.5 + 0.5 * sin(u * 46.0 + uTime * 1.4 * uDir + vPhase * 3.0);
         float ray2 = 0.5 + 0.5 * sin(u * 93.0 - uTime * 2.1 * uDir + vPhase * 5.1);
         float ray3 = 0.5 + 0.5 * sin(u * 165.0 + uTime * 3.2 + h * 1.8);
-        float rays = pow(ray1 * 0.55 + ray2 * 0.30 + ray3 * 0.25, 1.8);
+        float rays = pow(ray1 * 0.55 + ray2 * 0.30 + ray3 * 0.25, 2.35);
 
-        // Vertical profile: crisp bright lower ionization edge fading upward into tenuous coronal rays
-        float bottomEdge = smoothstep(0.0, 0.14, h);
+        // Vertical profile: crisp lower ionization edge fading upward into tenuous coronal rays
+        float bottomEdge = smoothstep(0.0, 0.13, h);
         float topFade = pow(1.0 - smoothstep(0.18, 1.0, h), 1.65);
         float env = bottomEdge * topFade;
 
-        // Sync color play dynamically with the magnetic dots' polarity & collision waves:
-        // North Blue (#38bdf8), South Red/Crimson (#ff4252), Oxygen Green (#22e58a), White on collision
-        vec3 northBlue = vec3(0.20, 0.74, 1.00);
-        vec3 southRed = vec3(1.00, 0.26, 0.36);
-        vec3 auroraGreen = vec3(0.14, 0.92, 0.54);
+        // Vibrant Arctic turquoise palette (subtle rose nitrogen lower fringe -> turquoise-emerald body -> aqua crown)
+        vec3 turquoiseBody = vec3(0.02, 0.95, 0.74);
+        vec3 aquaCrown = uDir >= 0.0 ? vec3(0.04, 0.88, 0.98) : vec3(0.18, 0.72, 0.96);
+        vec3 lowerFringe = uDir >= 0.0 ? vec3(0.88, 0.26, 0.48) : vec3(0.98, 0.24, 0.36);
 
-        vec3 upperPoleCol = mix(southRed, northBlue, step(0.0, uDir));
-        vec3 lowerPoleCol = mix(northBlue, southRed, step(0.0, uDir));
+        vec3 col = mix(lowerFringe, turquoiseBody, smoothstep(0.02, 0.20, h));
+        col = mix(col, aquaCrown, smoothstep(0.45, 0.96, h) * 0.82);
 
-        // Altitude atmospheric emission band mixing:
-        // Lower edge (~95-110km nitrogen) echoes opposing pole tint -> Oxygen Green body -> Coronal Blue/Red crown
-        vec3 col = mix(lowerPoleCol, auroraGreen, smoothstep(0.03, 0.24, h));
-        col = mix(col, upperPoleCol, smoothstep(0.42, 0.95, h) * 0.92);
-
-        // AC surging / counter-flowing Red-Blue collision beat produces crisp white-violet proton flares
+        // Subtle electric aqua-mint shimmer along magnetic surge peaks (never bleaches white)
         float acBeat = uFlowMode > 0.5 ? abs(cos(uTime * 2.6)) : (0.5 + 0.5 * sin(u * 12.0 - uTime * 2.8 * uDir));
-        float collideFlash = pow(acBeat * rays, 3.0) * (uMagEnabled > 0.5 ? 1.0 : 0.45);
-        col = mix(col, vec3(0.95, 0.98, 1.00), clamp(collideFlash * 0.85, 0.0, 0.9));
+        float collideFlash = pow(acBeat * rays, 2.6) * (uMagEnabled > 0.5 ? 1.0 : 0.45);
+        col = mix(col, vec3(0.14, 1.00, 0.86), clamp(collideFlash * 0.35, 0.0, 0.38));
 
         float shimmer = 0.65 + 0.35 * vWave;
-        float magBoost = uMagEnabled > 0.5 ? 1.0 : 0.72;
-        float orbitGain = 1.0 + 0.72 * vZoomBoost;
-        float alpha = env * (0.28 + 0.72 * rays) * shimmer * clamp(uIntensity, 0.15, 2.0) * 0.46 * orbitGain * hemiVis * magBoost;
+        float magBoost = uMagEnabled > 0.5 ? 1.0 : 0.76;
+        float orbitGain = 1.0 + 0.26 * vZoomBoost;
+        float alpha = env * (0.12 + 0.88 * rays) * shimmer * clamp(uIntensity, 0.15, 2.0) * 0.28 * orbitGain * hemiVis * magBoost;
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.95));
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.82));
       }
     `,
   });
@@ -328,9 +322,9 @@ export function createAuroraSystem(): AuroraSystem {
         float zoomOut = smoothstep(900.0, 2200.0, uCamDist);
         float bandFade = sin(vUv.y * 3.14159265);
         float shimmer = 0.65 + 0.35 * sin(vUv.x * 38.0 + uTime * 1.5 * uDir);
-        vec3 poleTint = uDir >= 0.0 ? vec3(0.20, 0.78, 0.95) : vec3(0.95, 0.32, 0.56);
-        vec3 col = mix(vec3(0.14, 0.90, 0.55), poleTint, 0.35);
-        float alpha = pow(bandFade, 1.6) * shimmer * clamp(uIntensity, 0.2, 2.0) * (0.16 + 0.16 * zoomOut);
+        vec3 poleTint = uDir >= 0.0 ? vec3(0.04, 0.88, 0.94) : vec3(0.75, 0.32, 0.58);
+        vec3 col = mix(vec3(0.03, 0.92, 0.72), poleTint, 0.32);
+        float alpha = pow(bandFade, 1.6) * shimmer * clamp(uIntensity, 0.2, 2.0) * (0.11 + 0.10 * zoomOut);
         if (alpha < 0.005) discard;
         gl_FragColor = vec4(col, alpha);
       }

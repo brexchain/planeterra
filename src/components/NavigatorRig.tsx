@@ -1,14 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Anchor,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Cloud,
   Compass,
+  Grid3x3,
   Magnet,
   Minus,
   Mountain,
@@ -21,6 +24,7 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
+import { WIREFRAME_COLOR_SWATCHES } from '../engine/astronomy';
 import { useSwipeAway } from '../hooks/useSwipeAway';
 import {
   FlipAxis,
@@ -28,6 +32,7 @@ import {
   MagneticFlowMode,
   MagneticPresetId,
   TerrainMode,
+  WasdTarget,
 } from '../types/earth';
 
 interface NavigatorRigProps {
@@ -35,7 +40,9 @@ interface NavigatorRigProps {
   minimized: boolean;
   sunBarVisible: boolean;
   flightHudOpen: boolean;
+  yachtHudOpen: boolean;
   weatherPanelOpen: boolean;
+  wasdTarget: WasdTarget;
   exaggeration: number;
   agl: number;
   flipped: boolean;
@@ -54,15 +61,20 @@ interface NavigatorRigProps {
   magLineWidth: number;
   auroraIntensity: number;
   cernActive: boolean;
+  wireframeColor: string;
   layers: LayerToggles;
   onHidePanel: () => void;
   onShowPanel: () => void;
   onToggleMinimize: () => void;
   onToggleSunBar: () => void;
   onToggleFlightHud: () => void;
+  onToggleYachtHud: () => void;
   onToggleWeatherPanel: () => void;
+  onSetWasdTarget: (target: WasdTarget) => void;
+  onNudgeWasd: (code: 'KeyW' | 'KeyA' | 'KeyS' | 'KeyD', fast?: boolean) => void;
   onSetExaggeration: (v: number) => void;
   onSetAgl: (v: number) => void;
+  onSetWireframeColor: (hex: string) => void;
   onSetDiskFlipDeg: (deg: number) => void;
   onFlipStep: (deltaDeg: number) => void;
   onSetFlipAxis: (axis: FlipAxis) => void;
@@ -102,7 +114,9 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
   minimized,
   sunBarVisible,
   flightHudOpen,
+  yachtHudOpen,
   weatherPanelOpen,
+  wasdTarget,
   exaggeration,
   agl,
   flipped,
@@ -121,15 +135,20 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
   magLineWidth,
   auroraIntensity,
   cernActive,
+  wireframeColor,
   layers,
   onHidePanel,
   onShowPanel,
   onToggleMinimize,
   onToggleSunBar,
   onToggleFlightHud,
+  onToggleYachtHud,
   onToggleWeatherPanel,
+  onSetWasdTarget,
+  onNudgeWasd,
   onSetExaggeration,
   onSetAgl,
+  onSetWireframeColor,
   onSetDiskFlipDeg,
   onFlipStep,
   onSetFlipAxis,
@@ -153,6 +172,8 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
   const [navTab, setNavTab] = useState<'nav' | 'magnetism'>('nav');
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [fastShift, setFastShift] = useState(false);
+  const [wirePaletteOpen, setWirePaletteOpen] = useState(false);
+  const keyDownTsRef = useRef<number>(0);
 
   const { swipeProps, swipeStyle } = useSwipeAway({
     direction: 'right',
@@ -205,15 +226,24 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
     onSetZoomDistance(targetDist);
   };
 
-  const holdKey = (code: string) => {
+  const holdKey = (code: 'KeyW' | 'KeyA' | 'KeyS' | 'KeyD') => {
+    keyDownTsRef.current = performance.now();
     setActiveKey(code);
     if (fastShift) onVirtualKey('ShiftLeft', true);
     onVirtualKey(code, true);
   };
 
-  const releaseKey = (code: string) => {
-    if (activeKey === code) setActiveKey(null);
-    onVirtualKey(code, false);
+  const releaseKey = (code: 'KeyW' | 'KeyA' | 'KeyS' | 'KeyD', allowNudge = false) => {
+    const heldMs = performance.now() - keyDownTsRef.current;
+    if (activeKey === code) {
+      setActiveKey(null);
+      onVirtualKey(code, false);
+      if (allowNudge && heldMs < 190) {
+        onNudgeWasd(code, fastShift);
+      }
+    } else {
+      onVirtualKey(code, false);
+    }
   };
 
   const approxKm = eyeView ? `${Math.round(camDist * 20)} m eye` : `~${Math.round(camDist * 20).toLocaleString('en-US')} km`;
@@ -578,19 +608,100 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
             <div>
               <div className="flex items-center justify-between text-[11px] mb-0.5">
                 <span className="font-medium text-slate-200">Lighthouse Eye Height</span>
-                <span className="font-mono-tabular text-[10.5px] text-amber-300">{agl} m</span>
+                <span className="font-mono-tabular text-[10.5px] text-amber-300">
+                  {agl >= 1000
+                    ? `${agl >= 10000 ? Math.round(agl / 1000).toLocaleString('en-US') : (agl / 1000).toFixed(1)} km`
+                    : `${agl} m`}
+                </span>
               </div>
               <input
                 type="range"
                 aria-label="Lighthouse eye height slider"
                 min={0}
-                max={9000}
+                max={15000}
                 step={100}
-                value={agl}
+                value={Math.min(15000, agl)}
                 onChange={(e) => onSetAgl(Number(e.target.value))}
                 onPointerUp={(e) => (e.currentTarget as HTMLElement).blur()}
                 className="w-full accent-amber-400 h-1.5 cursor-pointer"
               />
+            </div>
+
+            {/* Minimalistic Wireframe Mesh Toggle & Arrow Color Palette */}
+            <div className="pt-1 border-t border-slate-700/50 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={layers.wireframe}
+                    onChange={(e) => {
+                      onSetLayer('wireframe', e.target.checked);
+                      e.currentTarget.blur();
+                    }}
+                    className="accent-amber-400 cursor-pointer"
+                  />
+                  <Grid3x3 className="w-3 h-3 text-slate-300" />
+                  <span>Wireframe Mesh</span>
+                </label>
+                <button
+                  type="button"
+                  title="Choose wireframe color"
+                  aria-label="Toggle wireframe color palette"
+                  aria-expanded={wirePaletteOpen}
+                  onClick={(e) => {
+                    setWirePaletteOpen((prev) => !prev);
+                    (e.currentTarget as HTMLElement).blur();
+                  }}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/85 border border-slate-600/55 hover:border-sky-400 cursor-pointer"
+                >
+                  <span
+                    className="w-3 h-3 rounded-sm border border-slate-400/70 inline-block"
+                    style={{ backgroundColor: wireframeColor }}
+                  />
+                  {wirePaletteOpen ? (
+                    <ChevronDown className="w-3 h-3 text-slate-300" />
+                  ) : (
+                    <ChevronRight className="w-3 h-3 text-slate-300" />
+                  )}
+                </button>
+              </div>
+              {wirePaletteOpen && (
+                <div className="p-1.5 rounded-md bg-slate-900/90 border border-slate-600/50 grid grid-cols-5 gap-1">
+                  {WIREFRAME_COLOR_SWATCHES.map((sw) => {
+                    const selected = wireframeColor.toLowerCase() === sw.hex.toLowerCase();
+                    return (
+                      <button
+                        key={sw.hex}
+                        type="button"
+                        title={sw.label}
+                        aria-label={`Wireframe color ${sw.label}`}
+                        onClick={(e) => {
+                          if (!layers.wireframe) onSetLayer('wireframe', true);
+                          onSetWireframeColor(sw.hex);
+                          (e.currentTarget as HTMLElement).blur();
+                        }}
+                        style={{ backgroundColor: sw.hex }}
+                        className={`h-5 rounded border transition-transform cursor-pointer ${
+                          selected
+                            ? 'border-sky-300 ring-1 ring-sky-300 scale-105'
+                            : 'border-slate-700 opacity-85 hover:opacity-100'
+                        }`}
+                      />
+                    );
+                  })}
+                  <input
+                    type="color"
+                    aria-label="Custom wireframe mesh color"
+                    title="Custom color"
+                    value={wireframeColor}
+                    onChange={(e) => {
+                      if (!layers.wireframe) onSetLayer('wireframe', true);
+                      onSetWireframeColor(e.target.value);
+                    }}
+                    className="w-full h-5 rounded border border-slate-600/70 bg-transparent cursor-pointer p-0"
+                  />
+                </div>
+              )}
             </div>
           </div>
 
@@ -800,10 +911,10 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
             </div>
           </div>
 
-          {/* Fold 3: WASD Arrow Pad */}
+          {/* Fold 3: WASD Target Selector (Lighthouse NPC vs Map Pan) + Arrow Pad */}
           <div className="px-3 py-2 space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-medium text-slate-200">Pan / WASD Pad</span>
+              <span className="font-medium text-slate-200">WASD Target</span>
               <button
                 type="button"
                 onClick={(e) => {
@@ -822,18 +933,51 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1 w-[136px] mx-auto">
+            <div className="grid grid-cols-2 gap-1 bg-slate-900/80 p-0.5 rounded-md border border-slate-700/55">
+              <button
+                type="button"
+                title="WASD steers the Lighthouse NPC across Earth"
+                onClick={(e) => {
+                  onSetWasdTarget('lighthouse');
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className={`py-1 px-1 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                  wasdTarget === 'lighthouse'
+                    ? 'bg-amber-500/90 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Lighthouse NPC
+              </button>
+              <button
+                type="button"
+                title="WASD nudges the map view incrementally"
+                onClick={(e) => {
+                  onSetWasdTarget('map');
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className={`py-1 px-1 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                  wasdTarget === 'map'
+                    ? 'bg-sky-500/90 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Map Pan
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1 w-[142px] mx-auto">
               <div />
               <button
                 type="button"
-                aria-label="Pan Up (W)"
+                aria-label="Move Up (W)"
                 onPointerDown={() => holdKey('KeyW')}
-                onPointerUp={() => releaseKey('KeyW')}
-                onPointerLeave={() => releaseKey('KeyW')}
-                onPointerCancel={() => releaseKey('KeyW')}
+                onPointerUp={() => releaseKey('KeyW', true)}
+                onPointerLeave={() => releaseKey('KeyW', false)}
+                onPointerCancel={() => releaseKey('KeyW', false)}
                 className={`h-7 rounded border flex items-center justify-center gap-0.5 cursor-pointer select-none ${
                   activeKey === 'KeyW'
-                    ? 'bg-sky-600 text-white border-sky-300'
+                    ? 'bg-amber-500 text-slate-950 border-amber-300'
                     : 'bg-slate-800/85 text-slate-200 border-slate-600/50 hover:border-sky-400'
                 }`}
               >
@@ -844,14 +988,14 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
 
               <button
                 type="button"
-                aria-label="Pan Left (A)"
+                aria-label="Move Left (A)"
                 onPointerDown={() => holdKey('KeyA')}
-                onPointerUp={() => releaseKey('KeyA')}
-                onPointerLeave={() => releaseKey('KeyA')}
-                onPointerCancel={() => releaseKey('KeyA')}
+                onPointerUp={() => releaseKey('KeyA', true)}
+                onPointerLeave={() => releaseKey('KeyA', false)}
+                onPointerCancel={() => releaseKey('KeyA', false)}
                 className={`h-7 rounded border flex items-center justify-center gap-0.5 cursor-pointer select-none ${
                   activeKey === 'KeyA'
-                    ? 'bg-sky-600 text-white border-sky-300'
+                    ? 'bg-amber-500 text-slate-950 border-amber-300'
                     : 'bg-slate-800/85 text-slate-200 border-slate-600/50 hover:border-sky-400'
                 }`}
               >
@@ -872,14 +1016,14 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
               </button>
               <button
                 type="button"
-                aria-label="Pan Right (D)"
+                aria-label="Move Right (D)"
                 onPointerDown={() => holdKey('KeyD')}
-                onPointerUp={() => releaseKey('KeyD')}
-                onPointerLeave={() => releaseKey('KeyD')}
-                onPointerCancel={() => releaseKey('KeyD')}
+                onPointerUp={() => releaseKey('KeyD', true)}
+                onPointerLeave={() => releaseKey('KeyD', false)}
+                onPointerCancel={() => releaseKey('KeyD', false)}
                 className={`h-7 rounded border flex items-center justify-center gap-0.5 cursor-pointer select-none ${
                   activeKey === 'KeyD'
-                    ? 'bg-sky-600 text-white border-sky-300'
+                    ? 'bg-amber-500 text-slate-950 border-amber-300'
                     : 'bg-slate-800/85 text-slate-200 border-slate-600/50 hover:border-sky-400'
                 }`}
               >
@@ -890,14 +1034,14 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
               <div />
               <button
                 type="button"
-                aria-label="Pan Down (S)"
+                aria-label="Move Down (S)"
                 onPointerDown={() => holdKey('KeyS')}
-                onPointerUp={() => releaseKey('KeyS')}
-                onPointerLeave={() => releaseKey('KeyS')}
-                onPointerCancel={() => releaseKey('KeyS')}
+                onPointerUp={() => releaseKey('KeyS', true)}
+                onPointerLeave={() => releaseKey('KeyS', false)}
+                onPointerCancel={() => releaseKey('KeyS', false)}
                 className={`h-7 rounded border flex items-center justify-center gap-0.5 cursor-pointer select-none ${
                   activeKey === 'KeyS'
-                    ? 'bg-sky-600 text-white border-sky-300'
+                    ? 'bg-amber-500 text-slate-950 border-amber-300'
                     : 'bg-slate-800/85 text-slate-200 border-slate-600/50 hover:border-sky-400'
                 }`}
               >
@@ -906,9 +1050,12 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
               </button>
               <div />
             </div>
+            <div className="text-[9.5px] text-slate-400 text-center">
+              Tap for subtle step · Hold to glide ({wasdTarget === 'lighthouse' ? 'NPC' : 'Map'})
+            </div>
           </div>
 
-          {/* Fold Below Pan/WASD Pad: Recall / Toggle Bottom Sun Travel Bar & Flight Cockpit HUD */}
+          {/* Fold Below Pan/WASD Pad: Recall / Toggle Sun Travel Bar, Flights, Yachts & Weather */}
           <div className="px-3 py-2 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-200">
@@ -948,6 +1095,26 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
                 }`}
               >
                 {flightHudOpen ? 'Hide' : 'Open'}
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-200">
+                <Anchor className="w-3 h-3 text-teal-300" />
+                Yachts &amp; Bow Ride
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleYachtHud();
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className={`px-2 py-0.5 rounded border text-[10.5px] font-medium cursor-pointer transition-colors ${
+                  yachtHudOpen
+                    ? 'bg-teal-500/25 border-teal-400 text-teal-100 hover:bg-teal-500/35'
+                    : 'bg-teal-600/80 border-teal-400 text-white hover:bg-teal-500'
+                }`}
+              >
+                {yachtHudOpen ? 'Hide' : 'Open'}
               </button>
             </div>
             <div className="flex items-center justify-between gap-2">

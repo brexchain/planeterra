@@ -9,20 +9,34 @@ import {
   ContextMenuState,
   EclipseEntry,
   EngineSnapshot,
+  EyeAltitudePreset,
   FlipAxis,
   HistoricalMapId,
   LayerToggles,
+  LocalFeaturePoint,
+  LocalGroundSnapshot,
   MagneticFlowMode,
   MagneticPresetId,
+  ObsWeatherInfo,
   PlaceEntry,
   RideSpeedMode,
   RulerPoint,
   TerrainMode,
+  WasdTarget,
 } from '../types/earth';
 import { fetchNasaLidarTileScan } from './nasaLidarScan';
+import { LOCAL_STAGE_SPAN, LocalGroundStage } from './localStage';
+import { LOCAL_RADIUS_KM, loadLocalGroundPack } from './localTerrainLoader';
+import {
+  deleteLocalPack,
+  listSavedLocalPacks,
+  loadGlobalDemCache,
+  saveGlobalDemCache,
+} from './offlineCache';
 import {
   astro,
   azAlt,
+  DEFAULT_WIREFRAME_COLOR,
   DISK_RAD,
   findLunarPhaseTime,
   gpos,
@@ -31,6 +45,7 @@ import {
   HSUN,
   lonLatToPlaneXY,
   M_PER_UNIT,
+  MAX_WARP_SPS,
   MERC_W,
   MOON_DIST,
   MOON_RADIUS,
@@ -43,6 +58,7 @@ import {
   SUN_DIST,
   SUN_RADIUS,
   TILE_Z,
+  utcYearStartMs,
 } from './astronomy';
 import { createAuroraSystem, AuroraSystem, getAuroraLatRange } from './aurora';
 import { createBathymetryFlowSystem, BathymetryFlowSystem } from './bathymetryFlow';
@@ -52,6 +68,8 @@ import { buildHistoricalMapTexture } from './historicalMaps';
 import { createLeuchtturm, LeuchtturmHandle } from './lighthouse';
 import { createMagneticSystem, MagneticSystem } from './magnetism';
 import { createWeatherSystem, WeatherSystem } from './weatherClouds';
+import { fetchPointLiveWeather } from './weatherData';
+import { createYachtSystem, YachtSystem } from './yachtRoutes';
 
 interface LabelItem {
   entry: PlaceEntry;
@@ -435,6 +453,7 @@ export class EarthEngine {
     uFlatOcean: { value: number };
     uHistTex: { value: THREE.Texture | null };
     uHistAlpha: { value: number };
+    uWireColor: { value: THREE.Color };
   };
 
   private terrainMat: THREE.ShaderMaterial;
@@ -451,6 +470,37 @@ export class EarthEngine {
   private lidarPatchMesh: THREE.Mesh | null = null;
   private lidarPatchSiteId: string | null = null;
   private lidarPatchReqSeq = 0;
+
+  // High-detail Local Ground Explorer (18 km x 18 km metric DEM + OSM rivers/mountains/landmarks)
+  private localStage: LocalGroundStage;
+  private localPosX = 0;
+  private localPosZ = 0;
+  private localEyeAglM = 28;
+  private localGroundReqSeq = 0;
+  private localLabelEls: Map<string, HTMLDivElement> = new Map();
+  private localGroundState: LocalGroundSnapshot = {
+    active: false,
+    status: 'idle',
+    dataSource: 'hd-live',
+    areaLabel: 'Mont Blanc',
+    centerLat: 45.833,
+    centerLon: 6.865,
+    radiusKm: LOCAL_RADIUS_KM,
+    resolutionM: 28,
+    minAltM: 0,
+    maxAltM: 4808,
+    eyeAglM: 28,
+    reliefScale: 1.35,
+    wireframe: false,
+    showRivers: true,
+    showLabels: true,
+    filter: 'all',
+    pinnedOffline: false,
+    features: [],
+    waterwaysCount: 0,
+    savedAreas: [],
+    errorText: null,
+  };
 
   private rim: THREE.Mesh;
   private water: THREE.Mesh;
@@ -483,6 +533,7 @@ export class EarthEngine {
   private auroraSystem: AuroraSystem;
   private bathymetryFlow: BathymetryFlowSystem;
   private flightSystem: FlightSystem;
+  private yachtSystem: YachtSystem;
   private weatherSystem: WeatherSystem;
   private disasterSystem: DisasterSystem;
   private skyDome: THREE.Mesh;
@@ -494,13 +545,21 @@ export class EarthEngine {
   };
   private sceneFog: THREE.FogExp2;
   private wxLabelEls: Map<string, HTMLDivElement> = new Map();
+  private airportLabelEls: Map<string, HTMLDivElement> = new Map();
+  private portLabelEls: Map<string, HTMLDivElement> = new Map();
   private cernActive = false;
   private cernMode: CernMagneticMode = 'oneRing';
   private cernVortexTwist = true;
   private cernLabelEl: HTMLDivElement;
   private leuchtturm: LeuchtturmHandle;
+  private npcGroundRing: THREE.Line;
+  private npcPlumbLine: THREE.Line;
+  private npcHintEl: HTMLDivElement;
+  private walkBobPhase = 0;
   private cockpitYaw = 0;
   private cockpitPitch = -0.22;
+  private bowYaw = 0;
+  private bowPitch = -0.06;
 
   // Distance ruler 3D objects
   private rulerGroup: THREE.Group;
@@ -539,6 +598,7 @@ export class EarthEngine {
   private exDisk = 101;
   private exGlobe = 60;
   private eyeView = false;
+  private wasdTarget: WasdTarget = 'lighthouse';
   private eyeZoom = 0;
   private yaw = 0;
   private pitch = 0;
@@ -546,9 +606,12 @@ export class EarthEngine {
   private ride: RideSpeedMode = null;
   private simT = Date.now();
   private speed = 1;
+  private speedMag = 1;
+  private timeDir: 1 | -1 = 1;
   private speedValue = '1';
   private anaMode = false;
   private anaAcc = 0;
+  private wireframeColor = DEFAULT_WIREFRAME_COLOR;
   private activePresetLabel = 'European Alps · Mont Blanc';
   private activeEclipseId: string | null = null;
 
@@ -570,6 +633,7 @@ export class EarthEngine {
     seaDots: true,
     seaLines: false,
     flightRoutes: false,
+    yachtRoutes: false,
     weatherClouds: false,
     disasters: false,
     historyMap: false,
@@ -587,9 +651,29 @@ export class EarthEngine {
 
   private keys: Record<string, boolean> = {};
   private pointerDownPos: [number, number] | null = null;
+  private lastPointerPos: [number, number] | null = null;
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
   private invMatrix = new THREE.Matrix4();
+
+  private obsWeather: ObsWeatherInfo = {
+    status: 'idle',
+    placeName: 'Mont Blanc',
+    lat: 45.833,
+    lon: 6.865,
+    tempC: null,
+    humidityPct: null,
+    pressureHpa: null,
+    windKmh: null,
+    windDirDeg: null,
+    cloudTotalPct: null,
+    wmoCode: null,
+    wmoLabel: 'Loading weather…',
+    precipKind: 'none',
+  };
+  private obsWeatherCache: Map<string, ObsWeatherInfo> = new Map();
+  private obsWeatherReqSeq = 0;
+  private obsWeatherDebounceTimer: number | null = null;
 
   private frameId = 0;
   private disposed = false;
@@ -600,6 +684,9 @@ export class EarthEngine {
   private _v3 = new THREE.Vector3();
   private _v3b = new THREE.Vector3();
   private _v3c = new THREE.Vector3();
+  private _v3d = new THREE.Vector3();
+  private _v3e = new THREE.Vector3();
+  private _q1 = new THREE.Quaternion();
   private _sph = new THREE.Spherical();
   private _up = new THREE.Vector3(0, 1, 0);
   private _sunPos = new THREE.Vector3();
@@ -746,6 +833,7 @@ export class EarthEngine {
       uFlatOcean: { value: 0 },
       uHistTex: { value: this.historyFallbackTex },
       uHistAlpha: { value: 0 },
+      uWireColor: { value: new THREE.Color(DEFAULT_WIREFRAME_COLOR) },
     };
 
     this.terrainMat = new THREE.ShaderMaterial({
@@ -759,10 +847,11 @@ export class EarthEngine {
       vertexShader: TERRAIN_VERT,
       fragmentShader: `
         precision highp float;
+        uniform vec3 uWireColor;
         varying vec2 vUv;
         void main() {
           if (length((vUv - 0.5) * 2.0) > 1.0) discard;
-          gl_FragColor = vec4(1.0, 1.0, 1.0, 0.16);
+          gl_FragColor = vec4(uWireColor, 0.24);
         }
       `,
       wireframe: true,
@@ -996,6 +1085,10 @@ export class EarthEngine {
     this.flightSystem = createFlightSystem((lon, lat) => this.hAt(lon, lat));
     this.disk.add(this.flightSystem.group);
 
+    // World-Record Yacht Journeys & Bow View
+    this.yachtSystem = createYachtSystem((lon, lat) => this.hAt(lon, lat));
+    this.disk.add(this.yachtSystem.group);
+
     // Real-time 3D clouds (Cumulus, Cumulonimbus, Stratus, Cirrus), wind advection & rain/snow
     this.weatherSystem = createWeatherSystem(() => this.emitSnapshot());
     this.disk.add(this.weatherSystem.group);
@@ -1016,9 +1109,45 @@ export class EarthEngine {
     this.lidarPatchGroup.visible = false;
     this.disk.add(this.lidarPatchGroup);
 
-    // Warm stone Leuchtturm (lighthouse) NPC
+    // High-detail Local Ground Explorer stage (hidden until Ground HD preset active)
+    this.localStage = new LocalGroundStage();
+    this.scene.add(this.localStage.group);
+    void listSavedLocalPacks().then((savedAreas) => {
+      if (this.disposed) return;
+      this.localGroundState = { ...this.localGroundState, savedAreas };
+      this.emitSnapshot();
+    });
+
+    // Warm stone Leuchtturm (lighthouse) NPC + terrain elevation ring/tether & floating hint
     this.leuchtturm = createLeuchtturm();
     this.disk.add(this.leuchtturm.group);
+
+    const ringPts = new Float32Array(65 * 3);
+    for (let i = 0; i <= 64; i++) {
+      const th = (i / 64) * Math.PI * 2;
+      ringPts[i * 3] = Math.cos(th);
+      ringPts[i * 3 + 1] = 0;
+      ringPts[i * 3 + 2] = Math.sin(th);
+    }
+    const npcRingGeo = new THREE.BufferGeometry();
+    npcRingGeo.setAttribute('position', new THREE.BufferAttribute(ringPts, 3));
+    this.npcGroundRing = new THREE.Line(
+      npcRingGeo,
+      new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.85 })
+    );
+    this.npcGroundRing.frustumCulled = false;
+    this.disk.add(this.npcGroundRing);
+
+    this.npcPlumbLine = mkLine(2, 0x38bdf8);
+    (this.npcPlumbLine.material as THREE.LineBasicMaterial).opacity = 0.72;
+    this.npcPlumbLine.visible = false;
+    this.disk.add(this.npcPlumbLine);
+
+    this.npcHintEl = document.createElement('div');
+    this.npcHintEl.className = 'map-label npc-hint';
+    this.npcHintEl.textContent = '🏮 Lighthouse NPC · WASD to move';
+    this.npcHintEl.style.display = 'none';
+    this.labelLayer.appendChild(this.npcHintEl);
 
     // Multi-point Distance Ruler group
     this.rulerGroup = new THREE.Group();
@@ -1042,8 +1171,11 @@ export class EarthEngine {
       el.textContent = entry.labelText;
       el.style.display = 'none';
       const item: LabelItem = { entry, el, p: new THREE.Vector3() };
-      if (entry.type !== 'geo' && entry.type !== 'mag') {
-        el.onclick = () => this.goToPlace(entry.id);
+      if (entry.type !== 'mag') {
+        el.onclick = (ev) => {
+          ev.stopPropagation();
+          this.goToPlace(entry.id);
+        };
       }
       this.labelLayer.appendChild(el);
       this.labelItems.push(item);
@@ -1080,12 +1212,14 @@ export class EarthEngine {
     this.controls.addEventListener('start', onControlStart);
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button === 0) {
+      if (e.button === 0 || e.pointerType === 'touch') {
         this.pointerDownPos = [e.clientX, e.clientY];
+        this.lastPointerPos = [e.clientX, e.clientY];
       }
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      this.lastPointerPos = null;
       if (e.button !== 0 || this.eyeView || !this.pointerDownPos) return;
       const dist = Math.hypot(e.clientX - this.pointerDownPos[0], e.clientY - this.pointerDownPos[1]);
       this.pointerDownPos = null;
@@ -1116,13 +1250,14 @@ export class EarthEngine {
         this.obs.v = hit.v;
         this.obs.bonus = 0;
         this.applyObserver();
+        this.scheduleObserverWeather(true);
         this.emitSnapshot();
       }
     };
 
     const onContextMenu = (e: MouseEvent) => {
       e.preventDefault();
-      if (this.eyeView) return;
+      if (this.eyeView || this.localGroundState.active) return;
       const hit = this.raycastTerrain(e.clientX, e.clientY);
       this.callbacks.onContextMenu({
         open: true,
@@ -1138,16 +1273,40 @@ export class EarthEngine {
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (this.eyeView && (e.buttons & 1)) {
-        this.yaw -= e.movementX * 0.003;
-        this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * 0.003, -1.5, 1.5);
-      } else if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView && (e.buttons & 1)) {
-        this.cockpitYaw = THREE.MathUtils.clamp(this.cockpitYaw - e.movementX * 0.0035, -1.65, 1.65);
-        this.cockpitPitch = THREE.MathUtils.clamp(this.cockpitPitch - e.movementY * 0.0035, -1.25, 0.72);
+      const dragging = (e.buttons & 1) !== 0 || (e.pointerType === 'touch' && this.lastPointerPos !== null);
+      if (!dragging) {
+        this.lastPointerPos = null;
+        return;
+      }
+      const dx =
+        e.movementX !== 0 || !this.lastPointerPos ? e.movementX : e.clientX - this.lastPointerPos[0];
+      const dy =
+        e.movementY !== 0 || !this.lastPointerPos ? e.movementY : e.clientY - this.lastPointerPos[1];
+      this.lastPointerPos = [e.clientX, e.clientY];
+
+      if (this.eyeView || this.localGroundState.active) {
+        this.yaw -= dx * 0.0032;
+        this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0032, -1.42, 1.25);
+      } else if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+        this.cockpitYaw = THREE.MathUtils.clamp(this.cockpitYaw - dx * 0.0035, -1.65, 1.65);
+        this.cockpitPitch = THREE.MathUtils.clamp(this.cockpitPitch - dy * 0.0035, -1.25, 0.72);
+      } else if (this.yachtSystem.getStateSnapshot().bowView) {
+        this.bowYaw = THREE.MathUtils.clamp(this.bowYaw - dx * 0.0035, -1.85, 1.85);
+        this.bowPitch = THREE.MathUtils.clamp(this.bowPitch - dy * 0.0035, -0.75, 0.75);
       }
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (this.localGroundState.active) {
+        this.localEyeAglM = THREE.MathUtils.clamp(
+          this.localEyeAglM + (e.deltaY > 0 ? 14 : -14),
+          2,
+          1200
+        );
+        this.localGroundState = { ...this.localGroundState, eyeAglM: this.localEyeAglM };
+        this.emitSnapshot();
+        return;
+      }
       if (this.eyeView) {
         if (e.deltaY > 0) {
           if (this.camera.fov < 68) {
@@ -1167,7 +1326,10 @@ export class EarthEngine {
             this.camera.updateProjectionMatrix();
           }
         }
-      } else if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+      } else if (
+        this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView ||
+        this.yachtSystem.getStateSnapshot().bowView
+      ) {
         this.camera.fov = THREE.MathUtils.clamp(this.camera.fov + e.deltaY * 0.04, 28, 82);
         this.camera.updateProjectionMatrix();
       }
@@ -1280,6 +1442,16 @@ export class EarthEngine {
   }
 
   private async fetchMerc() {
+    const cached = await loadGlobalDemCache();
+    if (cached && cached.merc.length === MERC_W * MERC_W) {
+      this.merc = cached.merc;
+      this.avN = cached.avN;
+      this.avS = cached.avS;
+      this.loadingText = 'Loaded cached offline Earth elevation…';
+      this.emitSnapshot();
+      return;
+    }
+
     const cv = document.createElement('canvas');
     cv.width = cv.height = MERC_W;
     const cx = cv.getContext('2d', { willReadFrequently: true })!;
@@ -1343,6 +1515,8 @@ export class EarthEngine {
     };
     this.avN = polarAvg(83);
     this.avS = polarAvg(-83);
+
+    void saveGlobalDemCache(out, this.avN, this.avS);
   }
 
   private mSample(lon: number, lat: number): number {
@@ -1602,7 +1776,13 @@ export class EarthEngine {
     }
   }
 
-  private applyObserver() {
+  private npcSceneOffset(aglM: number, HS: number): number {
+    if (aglM <= 0) return 0;
+    if (aglM <= 12000) return aglM * HS;
+    return 12000 * HS + Math.sqrt((aglM - 12000) / 388000) * 115;
+  }
+
+  private applyObserver(walkBobUnits = 0) {
     this.obs.ground = this.effectiveH(this.hUV(this.obs.u, this.obs.v));
     this.obs.alt = this.obs.ground + this.obs.agl + this.obs.bonus;
     const HS = this.uniforms.uHS.value;
@@ -1611,11 +1791,27 @@ export class EarthEngine {
 
     const g = this.obsGeo();
     const s = ((90 - g.lat) / 180) * DISK_RAD;
-    // Anchor bottom-center of the Leuchtturm cleanly on terrain surface
-    const baseHeight = this.obs.alt * HS;
+    const groundHeight = (this.obs.ground + this.obs.bonus) * HS;
+    const baseHeight = groundHeight + this.npcSceneOffset(this.obs.agl, HS) + walkBobUnits;
     morphPos(s, g.lon, baseHeight, this.gK, this.gY, this.leuchtturm.group.position);
     const n = morphNormal(s, g.lon, this.gK, this._v3b);
     this.leuchtturm.group.quaternion.setFromUnitVectors(this._up, n);
+
+    // Terrain-reflecting ground ring & vertical tether below flying NPC
+    morphPos(s, g.lon, groundHeight + 0.14, this.gK, this.gY, this.npcGroundRing.position);
+    this.npcGroundRing.quaternion.setFromUnitVectors(this._up, n);
+    this.npcGroundRing.scale.setScalar(this.eyeView ? 4.8 : 7.8);
+    this.npcGroundRing.visible = this.eyeView || this.obs.agl > 25;
+
+    this.npcPlumbLine.visible = this.obs.agl > 25;
+    if (this.npcPlumbLine.visible) {
+      const attr = this.npcPlumbLine.geometry.attributes.position as THREE.BufferAttribute;
+      const gp = this.npcGroundRing.position;
+      const lp = this.leuchtturm.group.position;
+      attr.setXYZ(0, gp.x, gp.y, gp.z);
+      attr.setXYZ(1, lp.x, lp.y, lp.z);
+      attr.needsUpdate = true;
+    }
 
     this.slice.position.y = baseHeight + 0.05;
     this.slice.visible =
@@ -1624,7 +1820,7 @@ export class EarthEngine {
       this.gm < 0.001;
   }
 
-  public setObserver(lon: number, lat: number, realAlt?: number | null) {
+  public setObserver(lon: number, lat: number, realAlt?: number | null, explicitPlaceName?: string) {
     const [x, y] = lonLatToPlaneXY(lon, lat);
     this.obs.u = (x / DISK_RAD + 1) / 2;
     this.obs.v = (y / DISK_RAD + 1) / 2;
@@ -1634,6 +1830,7 @@ export class EarthEngine {
       this.obs.bonus = realAlt - this.obs.ground;
     }
     this.applyObserver();
+    this.scheduleObserverWeather(true, explicitPlaceName);
     this.emitSnapshot();
   }
 
@@ -1642,7 +1839,90 @@ export class EarthEngine {
     this.obs.v = THREE.MathUtils.clamp(v, 0, 1);
     this.obs.bonus = 0;
     this.applyObserver();
+    this.scheduleObserverWeather(true);
     this.emitSnapshot();
+  }
+
+  private scheduleObserverWeather(immediate = false, explicitPlaceName?: string) {
+    if (this.obsWeatherDebounceTimer !== null) {
+      window.clearTimeout(this.obsWeatherDebounceTimer);
+      this.obsWeatherDebounceTimer = null;
+    }
+    const g = this.obsGeo();
+    const placeName = explicitPlaceName ?? this.resolveLocationLabel(g.lat, g.lon, this.obs.ground);
+    const cacheKey = `${g.lat.toFixed(1)},${g.lon.toFixed(1)}`;
+    const cached = this.obsWeatherCache.get(cacheKey);
+    if (cached) {
+      this.obsWeather = { ...cached, placeName };
+      return;
+    }
+    if (immediate) {
+      void this.fetchObserverWeather(placeName, g.lat, g.lon);
+    } else {
+      this.obsWeatherDebounceTimer = window.setTimeout(() => {
+        this.obsWeatherDebounceTimer = null;
+        const gNow = this.obsGeo();
+        const nameNow = this.resolveLocationLabel(gNow.lat, gNow.lon, this.obs.ground);
+        void this.fetchObserverWeather(nameNow, gNow.lat, gNow.lon);
+      }, 450);
+    }
+  }
+
+  private async fetchObserverWeather(placeName: string, lat: number, lon: number) {
+    const cacheKey = `${lat.toFixed(1)},${lon.toFixed(1)}`;
+    const cached = this.obsWeatherCache.get(cacheKey);
+    if (cached) {
+      this.obsWeather = { ...cached, placeName };
+      this.emitSnapshot();
+      return;
+    }
+    const seq = ++this.obsWeatherReqSeq;
+    this.obsWeather = {
+      ...this.obsWeather,
+      status: 'loading',
+      placeName,
+      lat,
+      lon,
+      wmoLabel: 'Fetching live weather…',
+    };
+    this.emitSnapshot();
+    try {
+      const live = await fetchPointLiveWeather('obs', placeName, '', lat, lon);
+      if (this.disposed || seq !== this.obsWeatherReqSeq) return;
+      const info: ObsWeatherInfo = {
+        status: 'live',
+        placeName,
+        lat,
+        lon,
+        tempC: live.tempC,
+        humidityPct: live.humidityPct,
+        pressureHpa: live.pressureHpa,
+        windKmh: live.windKmh,
+        windDirDeg: live.windDirDeg,
+        cloudTotalPct: live.cloudTotalPct,
+        wmoCode: live.wmoCode,
+        wmoLabel: live.wmoLabel,
+        precipKind: live.precipKind,
+      };
+      this.obsWeatherCache.set(cacheKey, info);
+      if (this.obsWeatherCache.size > 80) {
+        const firstKey = this.obsWeatherCache.keys().next().value;
+        if (firstKey) this.obsWeatherCache.delete(firstKey);
+      }
+      this.obsWeather = info;
+      this.emitSnapshot();
+    } catch {
+      if (this.disposed || seq !== this.obsWeatherReqSeq) return;
+      this.obsWeather = {
+        ...this.obsWeather,
+        status: 'error',
+        placeName,
+        lat,
+        lon,
+        wmoLabel: 'Live weather unavailable',
+      };
+      this.emitSnapshot();
+    }
   }
 
   private resolveLocationLabel(lat: number, lon: number, groundAlt: number): string {
@@ -1926,6 +2206,7 @@ export class EarthEngine {
     }
 
     if (mode === 'bathymetry') {
+      if (this.localGroundState.active) this.exitLocalGroundExplorer();
       if (this.gTarget) this.toggleGlobe(false);
       if (this.eyeView) this.toggleEyeView(false);
       this.animateFlipTo(180);
@@ -2020,6 +2301,7 @@ export class EarthEngine {
   public selectFlightRoute(routeId: string) {
     this.flightSystem.selectRoute(routeId);
     this.layers.flightRoutes = true;
+    this.flightSystem.setVisible(true);
     const fSnap = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat));
     if (!fSnap.cockpitView) {
       this.focusCameraOnGeo(fSnap.curLat, fSnap.curLon, 540);
@@ -2053,11 +2335,16 @@ export class EarthEngine {
     if (next === cur) return;
 
     if (next) {
+      if (this.localGroundState.active) this.exitLocalGroundExplorer();
+      if (this.yachtSystem.getStateSnapshot().bowView) {
+        this.yachtSystem.setBowView(false);
+      }
       if (this.eyeView) this.toggleEyeView(false, true);
       this.stopRide();
       this.goal = null;
       this.animateFlipTo(0);
       this.layers.flightRoutes = true;
+      this.flightSystem.setVisible(true);
       this.flightSystem.setCockpitView(true);
       this.controls.enabled = false;
       this.cockpitYaw = 0;
@@ -2074,6 +2361,193 @@ export class EarthEngine {
       this.focusCameraOnGeo(fSnap.curLat, fSnap.curLon, 440);
     }
     this.emitSnapshot();
+  }
+
+  /* ---------- World-Record Yacht Journeys & Bow View ---------- */
+  public selectYachtRoute(routeId: string) {
+    this.yachtSystem.selectRoute(routeId);
+    this.layers.yachtRoutes = true;
+    this.yachtSystem.setVisible(true);
+    const ySnap = this.yachtSystem.getStateSnapshot();
+    if (!ySnap.bowView) {
+      this.focusCameraOnGeo(ySnap.curLat, ySnap.curLon, 380);
+    }
+    this.emitSnapshot();
+  }
+
+  public setYachtPlaying(playing: boolean) {
+    this.yachtSystem.setPlaying(playing);
+    this.emitSnapshot();
+  }
+
+  public setYachtSpeed(speedMult: number) {
+    this.yachtSystem.setSpeedMult(speedMult);
+    this.emitSnapshot();
+  }
+
+  public setYachtProgress(t: number) {
+    this.yachtSystem.setProgress(t);
+    this.emitSnapshot();
+  }
+
+  public toggleYachtBowView(force?: boolean) {
+    const cur = this.yachtSystem.getStateSnapshot().bowView;
+    const next = force !== undefined ? force : !cur;
+    if (next === cur) return;
+
+    if (next) {
+      if (this.localGroundState.active) this.exitLocalGroundExplorer();
+      if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+        this.flightSystem.setCockpitView(false);
+      }
+      if (this.eyeView) this.toggleEyeView(false, true);
+      this.stopRide();
+      this.goal = null;
+      this.animateFlipTo(0);
+      this.layers.yachtRoutes = true;
+      this.yachtSystem.setVisible(true);
+      this.yachtSystem.setBowView(true);
+      this.controls.enabled = false;
+      this.bowYaw = 0;
+      this.bowPitch = -0.05;
+      this.camera.fov = 66;
+      this.camera.updateProjectionMatrix();
+    } else {
+      this.yachtSystem.setBowView(false);
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = 50;
+      this.camera.updateProjectionMatrix();
+      this.controls.enabled = true;
+      const ySnap = this.yachtSystem.getStateSnapshot();
+      this.focusCameraOnGeo(ySnap.curLat, ySnap.curLon, 340);
+    }
+    this.emitSnapshot();
+  }
+
+  /* ---------- WASD Target (Lighthouse NPC vs Minimal Map Panning) ---------- */
+  public setWasdTarget(target: WasdTarget) {
+    this.wasdTarget = target;
+    this.emitSnapshot();
+  }
+
+  public nudgeWasd(code: string, fast = false) {
+    const stepMult = fast ? 2.5 : 1.0;
+    const f = code === 'KeyW' || code === 'ArrowUp' ? 1 : code === 'KeyS' || code === 'ArrowDown' ? -1 : 0;
+    const sd = code === 'KeyD' || code === 'ArrowRight' ? 1 : code === 'KeyA' || code === 'ArrowLeft' ? -1 : 0;
+    if (!f && !sd) return;
+
+    this.goal = null;
+    if (this.ride) this.stopRide();
+
+    if (this.localGroundState.active) {
+      const stepU = (this.localEyeAglM < 25 ? 2.2 : 5.5) * stepMult;
+      const fwdX = -Math.sin(this.yaw);
+      const fwdZ = -Math.cos(this.yaw);
+      const rtX = Math.cos(this.yaw);
+      const rtZ = -Math.sin(this.yaw);
+      this.localPosX = THREE.MathUtils.clamp(
+        this.localPosX + (fwdX * f + rtX * sd) * stepU,
+        -86,
+        86
+      );
+      this.localPosZ = THREE.MathUtils.clamp(
+        this.localPosZ + (fwdZ * f + rtZ * sd) * stepU,
+        -86,
+        86
+      );
+      const geo = this.localStage.localXZToLatLon(this.localPosX, this.localPosZ);
+      const [px, py] = lonLatToPlaneXY(geo.lon, geo.lat);
+      this.obs.u = THREE.MathUtils.clamp((px / DISK_RAD + 1) / 2, 0, 1);
+      this.obs.v = THREE.MathUtils.clamp((py / DISK_RAD + 1) / 2, 0, 1);
+      this.emitSnapshot();
+      return;
+    }
+
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    const uvStep = this.obs.agl <= 50 ? 0.004 : 0.012;
+    if (this.eyeView || this.wasdTarget === 'lighthouse') {
+      this.moveLighthouseAlongCamera(f, sd, uvStep * stepMult);
+      this.emitSnapshot();
+      return;
+    }
+
+    if (this.gm > 0.5) {
+      const off = this._v3.copy(this.camera.position).sub(this.controls.target);
+      this._sph.setFromVector3(off);
+      this._sph.theta -= sd * 0.065 * stepMult;
+      this._sph.phi = THREE.MathUtils.clamp(this._sph.phi - f * 0.065 * stepMult, 0.05, Math.PI - 0.05);
+      off.setFromSpherical(this._sph);
+      this.camera.position.copy(this.controls.target).add(off);
+    } else {
+      this.camera.getWorldDirection(this._v3);
+      this._v3.y = 0;
+      if (this._v3.lengthSq() < 1e-4) {
+        this._v3.copy(this.camera.up).applyQuaternion(this.camera.quaternion);
+        this._v3.y = 0;
+      }
+      if (this._v3.lengthSq() < 1e-6) this._v3.set(0, 0, -1);
+      this._v3.normalize();
+      const rt = this._v3b.set(-this._v3.z, 0, this._v3.x);
+      const nudgeDist = Math.max(dist, 30) * 0.045 * stepMult;
+      const mv = this._v3c.copy(this._v3).multiplyScalar(f).addScaledVector(rt, sd).multiplyScalar(nudgeDist);
+      this.camera.position.add(mv);
+      this.controls.target.add(mv);
+    }
+    this.controls.update();
+    this.emitSnapshot();
+  }
+
+  private moveLighthouseAlongCamera(f: number, sd: number, uvStepScale: number) {
+    this.disk.updateMatrixWorld();
+    const gObs = this.obsGeo();
+    const sObs = ((90 - gObs.lat) / 180) * DISK_RAD;
+    const surfUp = morphNormal(sObs, gObs.lon, this.gK, this._v3b)
+      .transformDirection(this.disk.matrixWorld)
+      .normalize();
+
+    this.camera.getWorldDirection(this._v3);
+    const fwdTang = this._v3c.copy(this._v3).addScaledVector(surfUp, -this._v3.dot(surfUp));
+    if (fwdTang.lengthSq() < 1e-4) {
+      this.camera.getWorldDirection(this._v3);
+      fwdTang.copy(this.camera.up).applyQuaternion(this.camera.quaternion);
+      fwdTang.addScaledVector(surfUp, -fwdTang.dot(surfUp));
+    }
+    if (fwdTang.lengthSq() < 1e-4) fwdTang.set(0, 0, -1);
+    fwdTang.normalize();
+
+    const rtTang = this._v3d.crossVectors(fwdTang, surfUp).normalize();
+    const mvWorld = this._v3e.copy(fwdTang).multiplyScalar(f).addScaledVector(rtTang, sd);
+    if (mvWorld.lengthSq() < 1e-6) return;
+    mvWorld.normalize();
+
+    const invDiskQ = this._q1.setFromRotationMatrix(this.disk.matrixWorld).invert();
+    const mvLocal = mvWorld.applyQuaternion(invDiskQ);
+
+    if (this.gm > 0.5) {
+      const pSph = sphDir(gObs.lat, gObs.lon, this._v3);
+      const stepRad = uvStepScale * Math.PI;
+      pSph.addScaledVector(mvLocal, stepRad).normalize();
+      const newLat = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(pSph.y, -1, 1)) / RAD_DEG, -89.4, 89.4);
+      const newLon = Math.atan2(pSph.x, pSph.z) / RAD_DEG;
+      const [px, py] = lonLatToPlaneXY(newLon, newLat);
+      this.obs.u = THREE.MathUtils.clamp((px / DISK_RAD + 1) / 2, 0, 1);
+      this.obs.v = THREE.MathUtils.clamp((py / DISK_RAD + 1) / 2, 0, 1);
+    } else {
+      const nu = this.obs.u + mvLocal.x * uvStepScale;
+      const nv = this.obs.v - mvLocal.z * uvStepScale;
+      if (!this.inDisc(nu, nv)) return;
+      this.obs.u = nu;
+      this.obs.v = nv;
+    }
+
+    this.obs.bonus = 0;
+    let bob = 0;
+    if (this.obs.agl <= 50) {
+      this.walkBobPhase += 0.45;
+      bob = Math.abs(Math.sin(this.walkBobPhase)) * 0.24;
+    }
+    this.applyObserver(bob);
+    this.scheduleObserverWeather(false);
   }
 
   /* ---------- Live Weather & 3D Clouds ---------- */
@@ -2272,6 +2746,13 @@ export class EarthEngine {
         return;
       }
     }
+    if (key === 'yachtRoutes') {
+      this.yachtSystem.setVisible(Boolean(value));
+      if (!value && this.yachtSystem.getStateSnapshot().bowView) {
+        this.toggleYachtBowView(false);
+        return;
+      }
+    }
     if (key === 'disasters') {
       this.disasterSystem.setVisible(Boolean(value));
     }
@@ -2367,26 +2848,32 @@ export class EarthEngine {
   }
 
   public toggleGlobe(on?: boolean) {
+    if (this.localGroundState.active) this.exitLocalGroundExplorer();
     const next = on !== undefined ? on : !this.gTarget;
     this.gTarget = next ? 1 : 0;
     const inCockpit = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView;
+    const inBow = this.yachtSystem.getStateSnapshot().bowView;
     if (next) {
       if (this.eyeView) this.toggleEyeView(false);
       this.stopRide();
       this.animateFlipTo(0);
-      if (!inCockpit) {
+      if (!inCockpit && !inBow) {
         this.goal = { pos: new THREE.Vector3(0, 330, 1050), tgt: new THREE.Vector3(), n: 0 };
       }
-    } else if (!inCockpit) {
+    } else if (!inCockpit && !inBow) {
       this.goal = { pos: new THREE.Vector3(0, 1250, 1450), tgt: new THREE.Vector3(), n: 0 };
     }
     this.emitSnapshot();
   }
 
   public setCameraPresetView(v: 'top' | 'tilt' | 'edge') {
+    if (this.localGroundState.active) this.exitLocalGroundExplorer();
     if (this.eyeView) this.toggleEyeView(false, true);
     if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
       this.toggleFlightCockpitView(false);
+    }
+    if (this.yachtSystem.getStateSnapshot().bowView) {
+      this.toggleYachtBowView(false);
     }
     this.stopRide();
     if (this.gTarget) {
@@ -2412,6 +2899,9 @@ export class EarthEngine {
     if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
       this.toggleFlightCockpitView(false);
     }
+    if (this.yachtSystem.getStateSnapshot().bowView) {
+      this.toggleYachtBowView(false);
+    }
     const a = astro(this.simT);
     if (which === 'moon') {
       const dm = sphDir(a.mLat, a.mLon);
@@ -2434,30 +2924,41 @@ export class EarthEngine {
   }
 
   public toggleEyeView(force?: boolean, preserveCam = false) {
+    if (this.localGroundState.active) {
+      this.exitLocalGroundExplorer();
+      if (force === false) return;
+    }
     const next = force !== undefined ? force : !this.eyeView;
     if (next === this.eyeView) return;
     if (next && this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
       this.flightSystem.setCockpitView(false);
       this.camera.up.set(0, 1, 0);
     }
+    if (next && this.yachtSystem.getStateSnapshot().bowView) {
+      this.yachtSystem.setBowView(false);
+      this.camera.up.set(0, 1, 0);
+    }
     this.eyeView = next;
-    this.eyeZoom = 0;
     this.controls.enabled = !next;
     if (next) {
+      this.eyeZoom = 28;
       this.animateFlipTo(0);
-      this.yaw = 0;
-      this.pitch = 0.08;
-      this.camera.fov = 66;
+      this.yaw = 0.25;
+      this.pitch = -0.07;
+      this.camera.fov = 64;
       this.camera.near = 0.25;
       this.goal = null;
       this.stopRide();
       this.obs.agl = 1000;
       this.obs.bonus = 0;
       this.applyObserver();
+      this.scheduleObserverWeather(true);
       if (this.mode === 'lidarXray') {
         this.ensureLidarPatchForObserver();
       }
     } else {
+      this.eyeZoom = 0;
+      this.npcHintEl.style.display = 'none';
       this.camera.up.set(0, 1, 0);
       this.camera.rotation.order = 'XYZ';
       this.camera.fov = 50;
@@ -2477,9 +2978,321 @@ export class EarthEngine {
         }
         this.camera.position.copy(m).addScaledVector(n, 95).addScaledVector(lookBack, 180);
       }
+      this.applyObserver();
       this.controls.update();
     }
     this.camera.updateProjectionMatrix();
+    this.emitSnapshot();
+  }
+
+  public setEyeAltitudePreset(preset: EyeAltitudePreset) {
+    if (preset === 'localDetail') {
+      void this.enterLocalGroundExplorer();
+      return;
+    }
+    if (this.localGroundState.active) {
+      this.exitLocalGroundExplorer();
+    }
+    if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+      this.flightSystem.setCockpitView(false);
+    }
+    if (this.yachtSystem.getStateSnapshot().bowView) {
+      this.yachtSystem.setBowView(false);
+    }
+    this.stopRide();
+    this.goal = null;
+    this.animateFlipTo(0);
+    this.eyeView = true;
+    this.controls.enabled = false;
+    this.camera.fov = 64;
+    this.camera.near = 0.25;
+    this.camera.updateProjectionMatrix();
+
+    if (preset === 'ground') {
+      this.obs.agl = 0;
+      this.eyeZoom = 22;
+      this.pitch = -0.05;
+      this.activePresetLabel = `${this.obsWeather.placeName} · Ground Walk`;
+    } else if (preset === 'lighthouse') {
+      this.obs.agl = 1000;
+      this.eyeZoom = 28;
+      this.pitch = -0.08;
+      this.activePresetLabel = `${this.obsWeather.placeName} · 1 km Lighthouse`;
+    } else if (preset === 'airliner') {
+      this.obs.agl = 10000;
+      this.eyeZoom = 36;
+      this.pitch = -0.18;
+      this.layers.weatherClouds = true;
+      this.weatherSystem.setVisible(true);
+      this.activePresetLabel = `${this.obsWeather.placeName} · 10 km Airliner`;
+    } else {
+      this.obs.agl = 400000;
+      this.eyeZoom = 52;
+      this.pitch = -0.34;
+      this.layers.weatherClouds = true;
+      this.weatherSystem.setVisible(true);
+      this.activePresetLabel = `${this.obsWeather.placeName} · 400 km ISS Orbit`;
+    }
+    this.obs.bonus = 0;
+    this.applyObserver();
+    this.emitSnapshot();
+  }
+
+  /* ---------- HD Local Ground Explorer (~28 m Terrain, Mountains, Rivers & Offline Packs) ---------- */
+  private syncLocalLabels() {
+    for (const el of this.localLabelEls.values()) {
+      el.remove();
+    }
+    this.localLabelEls.clear();
+
+    const kindBadge: Record<LocalFeaturePoint['kind'], string> = {
+      peak: '▲',
+      hill: '⌒',
+      river: '〰',
+      lake: '◈',
+      town: '●',
+      landmark: '★',
+    };
+
+    for (const pf of this.localStage.getProjectedFeatures()) {
+      const f = pf.feature;
+      const el = document.createElement('div');
+      el.className = `map-label local-feature kind-${f.kind}`;
+      el.textContent =
+        f.altM !== null
+          ? `${kindBadge[f.kind]} ${f.name} · ${f.altM.toLocaleString('en-US')} m`
+          : `${kindBadge[f.kind]} ${f.name}`;
+      el.style.display = 'none';
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        this.focusLocalFeature(f.lat, f.lon);
+      };
+      this.labelLayer.appendChild(el);
+      this.localLabelEls.set(f.id, el);
+    }
+  }
+
+  public async enterLocalGroundExplorer(
+    targetLat?: number,
+    targetLon?: number,
+    explicitLabel?: string,
+    options: { forceRefresh?: boolean; pinOffline?: boolean } = {}
+  ) {
+    if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+      this.flightSystem.setCockpitView(false);
+    }
+    if (this.yachtSystem.getStateSnapshot().bowView) {
+      this.yachtSystem.setBowView(false);
+    }
+    this.stopRide();
+    this.goal = null;
+    this.eyeView = false;
+    this.controls.enabled = false;
+
+    if (targetLat !== undefined && targetLon !== undefined) {
+      const [px, py] = lonLatToPlaneXY(targetLon, targetLat);
+      this.obs.u = THREE.MathUtils.clamp((px / DISK_RAD + 1) / 2, 0, 1);
+      this.obs.v = THREE.MathUtils.clamp((py / DISK_RAD + 1) / 2, 0, 1);
+      this.obs.bonus = 0;
+    }
+
+    const g = this.obsGeo();
+    const lat = targetLat ?? g.lat;
+    const lon = targetLon ?? g.lon;
+    const label = explicitLabel ?? this.resolveLocationLabel(lat, lon, this.obs.ground);
+
+    this.localPosX = 0;
+    this.localPosZ = 0;
+    this.localEyeAglM = Math.max(12, Math.min(250, this.localEyeAglM || 28));
+    this.yaw = 0.35;
+    this.pitch = -0.14;
+    this.camera.fov = 62;
+    this.camera.near = 0.08;
+    this.camera.far = 900;
+    this.camera.updateProjectionMatrix();
+
+    const seq = ++this.localGroundReqSeq;
+    this.localGroundState = {
+      ...this.localGroundState,
+      active: true,
+      status: 'loading',
+      areaLabel: label,
+      centerLat: lat,
+      centerLon: lon,
+      eyeAglM: this.localEyeAglM,
+      errorText: null,
+    };
+    this.activePresetLabel = `${label} · Ground Detail HD`;
+    this.emitSnapshot();
+
+    try {
+      const pack = await loadLocalGroundPack(
+        lat,
+        lon,
+        label,
+        (lo, la) => this.hAt(lo, la),
+        options
+      );
+      if (this.disposed || seq !== this.localGroundReqSeq || !this.localGroundState.active) return;
+
+      this.localStage.loadPack(
+        pack,
+        this.localGroundState.reliefScale,
+        this.localGroundState.wireframe,
+        this.localGroundState.showRivers
+      );
+      this.syncLocalLabels();
+
+      const savedAreas = await listSavedLocalPacks();
+      if (this.disposed || seq !== this.localGroundReqSeq) return;
+
+      this.localGroundState = {
+        ...this.localGroundState,
+        active: true,
+        status: 'ready',
+        dataSource: pack.dataSource,
+        areaLabel: pack.label,
+        centerLat: pack.centerLat,
+        centerLon: pack.centerLon,
+        radiusKm: pack.radiusKm,
+        resolutionM: pack.resolutionM,
+        minAltM: Math.round(pack.minAltM),
+        maxAltM: Math.round(pack.maxAltM),
+        eyeAglM: this.localEyeAglM,
+        pinnedOffline: pack.pinnedOffline,
+        features: pack.features,
+        waterwaysCount: pack.waterways.length,
+        savedAreas,
+        errorText: null,
+      };
+      this.scheduleObserverWeather(true, pack.label);
+      this.emitSnapshot();
+    } catch (err) {
+      if (this.disposed || seq !== this.localGroundReqSeq) return;
+      this.localGroundState = {
+        ...this.localGroundState,
+        status: 'error',
+        errorText: err instanceof Error ? err.message : 'Unable to load local HD terrain.',
+      };
+      this.emitSnapshot();
+    }
+  }
+
+  public exitLocalGroundExplorer() {
+    if (!this.localGroundState.active) return;
+    this.localGroundReqSeq++;
+    this.localGroundState = {
+      ...this.localGroundState,
+      active: false,
+    };
+    this.localStage.group.visible = false;
+    this.disk.visible = true;
+    this.skyDome.scale.setScalar(1);
+    for (const el of this.localLabelEls.values()) {
+      el.style.display = 'none';
+    }
+    this.camera.up.set(0, 1, 0);
+    this.camera.fov = 50;
+    this.camera.near = 0.4;
+    this.camera.far = 100000;
+    this.camera.updateProjectionMatrix();
+    this.controls.enabled = true;
+    this.applyObserver();
+    const g = this.obsGeo();
+    this.focusCameraOnGeo(g.lat, g.lon, 320);
+    this.controls.update();
+    this.activePresetLabel = this.localGroundState.areaLabel;
+    this.emitSnapshot();
+  }
+
+  public saveCurrentLocalAreaOffline() {
+    if (!this.localGroundState.active) return;
+    void this.enterLocalGroundExplorer(
+      this.localGroundState.centerLat,
+      this.localGroundState.centerLon,
+      this.localGroundState.areaLabel,
+      { forceRefresh: false, pinOffline: true }
+    );
+  }
+
+  public loadSavedLocalArea(lat: number, lon: number, label: string) {
+    void this.enterLocalGroundExplorer(lat, lon, label);
+  }
+
+  public async deleteSavedLocalArea(key: string) {
+    await deleteLocalPack(key);
+    const savedAreas = await listSavedLocalPacks();
+    if (this.disposed) return;
+    this.localGroundState = {
+      ...this.localGroundState,
+      savedAreas,
+      pinnedOffline:
+        savedAreas.find((s) => s.key === `loc:${(Math.round(this.localGroundState.centerLat / 0.04) * 0.04).toFixed(2)},${(Math.round(this.localGroundState.centerLon / 0.04) * 0.04).toFixed(2)}`)
+          ?.pinnedOffline ?? this.localGroundState.pinnedOffline,
+    };
+    this.emitSnapshot();
+  }
+
+  public focusLocalFeature(lat: number, lon: number) {
+    if (!this.localGroundState.active) return;
+    const [fx, fz] = this.localStage.latLonToLocalXZ(lat, lon);
+    // Step to a clear ~750 m south-west vantage point overlooking the selected peak, river, or landmark
+    const vx = THREE.MathUtils.clamp(fx - 5.2, -(LOCAL_STAGE_SPAN * 0.47), LOCAL_STAGE_SPAN * 0.47);
+    const vz = THREE.MathUtils.clamp(fz + 6.8, -(LOCAL_STAGE_SPAN * 0.47), LOCAL_STAGE_SPAN * 0.47);
+    this.localPosX = vx;
+    this.localPosZ = vz;
+    this.localEyeAglM = Math.max(this.localEyeAglM, 42);
+    const dx = fx - vx;
+    const dz = fz - vz;
+    this.yaw = Math.atan2(-dx, -dz);
+    const targetY = this.localStage.sampleWorldYAtXZ(fx, fz) + 1.2;
+    const camY =
+      this.localStage.sampleWorldYAtXZ(vx, vz) +
+      (this.localEyeAglM / 100) * Math.max(0.9, this.localGroundState.reliefScale * 0.85);
+    const distHoriz = Math.max(1, Math.hypot(dx, dz));
+    this.pitch = THREE.MathUtils.clamp(Math.atan2(targetY - camY, distHoriz), -0.85, 0.72);
+
+    const geo = this.localStage.localXZToLatLon(vx, vz);
+    const [px, py] = lonLatToPlaneXY(geo.lon, geo.lat);
+    this.obs.u = THREE.MathUtils.clamp((px / DISK_RAD + 1) / 2, 0, 1);
+    this.obs.v = THREE.MathUtils.clamp((py / DISK_RAD + 1) / 2, 0, 1);
+    this.localGroundState = { ...this.localGroundState, eyeAglM: this.localEyeAglM };
+    this.emitSnapshot();
+  }
+
+  public setLocalGroundOptions(opts: {
+    reliefScale?: number;
+    wireframe?: boolean;
+    showRivers?: boolean;
+    showLabels?: boolean;
+    filter?: LocalGroundSnapshot['filter'];
+    eyeAglM?: number;
+  }) {
+    let next = { ...this.localGroundState };
+    if (opts.reliefScale !== undefined) {
+      next.reliefScale = THREE.MathUtils.clamp(opts.reliefScale, 0.8, 3.2);
+      this.localStage.setReliefScale(next.reliefScale);
+      this.syncLocalLabels();
+    }
+    if (opts.wireframe !== undefined) {
+      next.wireframe = opts.wireframe;
+      this.localStage.setWireframeVisible(opts.wireframe);
+    }
+    if (opts.showRivers !== undefined) {
+      next.showRivers = opts.showRivers;
+      this.localStage.setRiversVisible(opts.showRivers);
+    }
+    if (opts.showLabels !== undefined) {
+      next.showLabels = opts.showLabels;
+    }
+    if (opts.filter !== undefined) {
+      next.filter = opts.filter;
+    }
+    if (opts.eyeAglM !== undefined) {
+      this.localEyeAglM = THREE.MathUtils.clamp(opts.eyeAglM, 2, 1200);
+      next.eyeAglM = this.localEyeAglM;
+    }
+    this.localGroundState = next;
     this.emitSnapshot();
   }
 
@@ -2489,10 +3302,75 @@ export class EarthEngine {
     this.emitSnapshot();
   }
 
+  public setWireframeColor(hex: string) {
+    try {
+      const c = new THREE.Color(hex);
+      this.wireframeColor = `#${c.getHexString()}`;
+      this.uniforms.uWireColor.value.copy(c);
+      this.emitSnapshot();
+    } catch {
+      // Ignore malformed color input
+    }
+  }
+
   public setSpeed(val: string) {
     this.speedValue = val;
     this.anaMode = val === 'ana';
-    this.speed = this.anaMode ? 0 : Number(val);
+    if (this.anaMode) {
+      this.speed = 0;
+    } else {
+      const n = Number(val);
+      if (!Number.isFinite(n) || n === 0) {
+        this.speed = 0;
+        this.speedValue = '0';
+      } else {
+        this.timeDir = n < 0 ? -1 : 1;
+        this.speedMag = THREE.MathUtils.clamp(Math.abs(n), 1, MAX_WARP_SPS);
+        this.speed = this.timeDir * this.speedMag;
+        this.speedValue = String(this.speed);
+      }
+    }
+    this.emitSnapshot();
+  }
+
+  public setTimeWarpSpeed(speedMag: number, dir?: 1 | -1) {
+    this.anaMode = false;
+    if (dir !== undefined) this.timeDir = dir;
+    this.speedMag = THREE.MathUtils.clamp(Math.abs(speedMag), 1, MAX_WARP_SPS);
+    this.speed = this.timeDir * this.speedMag;
+    this.speedValue = String(this.speed);
+    this.emitSnapshot();
+  }
+
+  public setTimePlayback(action: 'play' | 'pause' | 'reverse') {
+    if (action === 'pause') {
+      this.anaMode = false;
+      this.speed = 0;
+      this.speedValue = '0';
+      this.emitSnapshot();
+      return;
+    }
+    if (action === 'play') {
+      this.timeDir = 1;
+      if (this.anaMode) {
+        this.speedValue = 'ana';
+      } else {
+        this.speedMag = Math.max(1, this.speedMag);
+        this.speed = this.speedMag;
+        this.speedValue = String(this.speed);
+      }
+      this.emitSnapshot();
+      return;
+    }
+    // Reverse playback
+    this.timeDir = -1;
+    if (this.anaMode) {
+      this.speedValue = 'ana';
+    } else {
+      if (this.speedMag < 3600) this.speedMag = 3600;
+      this.speed = -this.speedMag;
+      this.speedValue = String(this.speed);
+    }
     this.emitSnapshot();
   }
 
@@ -2639,7 +3517,7 @@ export class EarthEngine {
   public setDayOfYear(doy: number) {
     const tod = ((this.simT % 864e5) + 864e5) % 864e5;
     const yr = new Date(this.simT).getUTCFullYear();
-    this.simT = Date.UTC(yr, 0, 1) + (doy - 1) * 864e5 + tod;
+    this.simT = utcYearStartMs(yr) + (doy - 1) * 864e5 + tod;
     this.emitSnapshot();
   }
 
@@ -2807,24 +3685,28 @@ export class EarthEngine {
   }
 
   public goToPlace(placeId: string) {
+    if (this.localGroundState.active) {
+      const itemTarget = this.labelItems.find((i) => i.entry.id === placeId);
+      if (itemTarget && itemTarget.entry.type !== 'tr') {
+        void this.enterLocalGroundExplorer(
+          itemTarget.entry.lat,
+          itemTarget.entry.lon,
+          itemTarget.entry.name
+        );
+        return;
+      }
+      this.exitLocalGroundExplorer();
+    }
     const item = this.labelItems.find((i) => i.entry.id === placeId);
     if (!item) return;
     const e = item.entry;
     this.stopRide();
+    this.goal = null;
     if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
       this.flightSystem.setCockpitView(false);
-      this.camera.up.set(0, 1, 0);
-      this.camera.fov = 50;
-      this.camera.updateProjectionMatrix();
-      this.controls.enabled = true;
     }
-
-    const keepEye = this.eyeView && this.mode === 'lidarXray' && e.type === 'lidar';
-    if (!keepEye) {
-      this.animateFlipTo(e.type === 'tr' && !this.gTarget ? 180 : 0);
-      if (this.eyeView) this.toggleEyeView(false);
-    } else {
-      this.animateFlipTo(0);
+    if (this.yachtSystem.getStateSnapshot().bowView) {
+      this.yachtSystem.setBowView(false);
     }
 
     if (e.name.includes('CERN LHC')) {
@@ -2835,9 +3717,6 @@ export class EarthEngine {
       this.cernActive = true;
       this.magSystem.setCernActive(true);
     }
-
-    this.setObserver(e.lon, e.lat, e.realAlt);
-    this.activePresetLabel = e.name;
 
     if (e.type === 'lidar') {
       void this.loadLidarSitePatchById(e.id);
@@ -2852,18 +3731,12 @@ export class EarthEngine {
       this.weatherSystem.focusCityLiveWeather(e.name, e.category, e.lat, e.lon);
     }
 
-    if (keepEye) {
-      this.eyeZoom = 22;
-      this.yaw = 0.55;
-      this.pitch = 0.06;
-      this.goal = null;
-      this.emitSnapshot();
-      return;
-    }
-
-    if (e.type === 'city') {
-      this.focusCameraOnGeo(e.lat, e.lon, 130, true);
-    } else {
+    // Ocean trenches remain on underside orbit inspection
+    if (e.type === 'tr') {
+      if (this.eyeView) this.toggleEyeView(false, true);
+      this.animateFlipTo(!this.gTarget ? 180 : 0);
+      this.setObserver(e.lon, e.lat, e.realAlt, e.name);
+      this.activePresetLabel = e.name;
       const L = item.p;
       const targetRad = this.flipTargetDeg * RAD_DEG;
       const P = L.clone().applyEuler(
@@ -2880,17 +3753,43 @@ export class EarthEngine {
           n: 0,
         };
       } else {
-        const distOff =
-          e.type === 'lidar'
-            ? new THREE.Vector3(0, 95, 130)
-            : new THREE.Vector3(0, 240, 310);
-        this.goal = { pos: P.clone().add(distOff), tgt: P, n: 0 };
+        this.goal = { pos: P.clone().add(new THREE.Vector3(0, 240, 310)), tgt: P, n: 0 };
       }
+      this.emitSnapshot();
+      return;
     }
+
+    // Cities, mountain peaks, LiDAR sites, and landscapes (including Antarctica): jump straight into Eye View with Lighthouse NPC ahead
+    const wasEyeView = this.eyeView;
+    this.animateFlipTo(0);
+    this.eyeView = true;
+    this.controls.enabled = false;
+    this.camera.fov = 64;
+    this.camera.near = 0.25;
+    this.camera.updateProjectionMatrix();
+
+    if (!wasEyeView) {
+      this.obs.agl = e.type === 'lidar' ? 220 : 1000;
+      this.eyeZoom = 28;
+      this.yaw = 0.25;
+      this.pitch = -0.07;
+    } else {
+      this.eyeZoom = Math.max(22, this.eyeZoom);
+    }
+
+    this.setObserver(e.lon, e.lat, e.realAlt, e.name);
+    this.activePresetLabel = e.name;
     this.emitSnapshot();
   }
 
   public applyPreset(name: string) {
+    if (name === 'localGroundHd') {
+      void this.enterLocalGroundExplorer();
+      return;
+    }
+    if (this.localGroundState.active) {
+      this.exitLocalGroundExplorer();
+    }
     this.stopRide();
     const isGlobeAntarcticaPreset =
       name === 'antarcticaGlobe' ||
@@ -3312,6 +4211,7 @@ export class EarthEngine {
   }
 
   public goToEclipse(eclipse: EclipseEntry) {
+    if (this.localGroundState.active) this.exitLocalGroundExplorer();
     this.stopRide();
     if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
       this.flightSystem.setCockpitView(false);
@@ -3393,7 +4293,7 @@ export class EarthEngine {
     if (anaKey === this.lastAnaKey) return;
     this.lastAnaKey = anaKey;
 
-    const t0 = Date.UTC(dtUtc.getUTCFullYear(), 0, 1) + tod;
+    const t0 = utcYearStartMs(dtUtc.getUTCFullYear()) + tod;
     const a = this.anaL.geometry.attributes.position as THREE.BufferAttribute;
     const g = this.anaG.geometry.attributes.position as THREE.BufferAttribute;
     const p = this._v3;
@@ -3418,14 +4318,175 @@ export class EarthEngine {
       if (this.anaMode) {
         this.anaAcc += dt;
         while (this.anaAcc > 0.12) {
-          this.simT += 864e5;
+          this.simT += 864e5 * this.timeDir;
           this.anaAcc -= 0.12;
         }
       } else {
         this.simT += dt * 1000 * this.speed;
       }
+      this.simT = THREE.MathUtils.clamp(this.simT, -7.2e15, 7.2e15);
 
       const timeSec = now / 1000;
+
+      // Dedicated ~28 m Metric Local Ground Explorer Loop (Terrain Walk, Rivers, Mountains & Offline Stage)
+      if (this.localGroundState.active) {
+        this.disk.visible = false;
+        this.farG.visible = false;
+        this.localStage.group.visible = true;
+        this.npcHintEl.style.display = 'none';
+        this.cernLabelEl.style.display = 'none';
+        this.cuspLabelEl.style.display = 'none';
+        for (const it of this.labelItems) it.el.style.display = 'none';
+        for (const el of this.wxLabelEls.values()) el.style.display = 'none';
+        for (const el of this.airportLabelEls.values()) el.style.display = 'none';
+        for (const el of this.portLabelEls.values()) el.style.display = 'none';
+
+        const f =
+          (this.keys.KeyW || this.keys.ArrowUp ? 1 : 0) -
+          (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0);
+        const sd =
+          (this.keys.KeyD || this.keys.ArrowRight ? 1 : 0) -
+          (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0);
+        const rot = (this.keys.KeyE ? 1 : 0) - (this.keys.KeyQ ? 1 : 0);
+        const elev = (this.keys.KeyR ? 1 : 0) - (this.keys.KeyF ? 1 : 0);
+        const boost = this.keys.ShiftLeft || this.keys.ShiftRight ? 2.8 : 1.0;
+
+        if (rot) this.yaw -= rot * 1.45 * dt;
+        if (elev) {
+          this.localEyeAglM = THREE.MathUtils.clamp(
+            this.localEyeAglM + elev * Math.max(14, this.localEyeAglM * 0.7) * dt,
+            2,
+            1200
+          );
+          this.localGroundState = { ...this.localGroundState, eyeAglM: this.localEyeAglM };
+        }
+
+        let bob = 0;
+        if (f || sd) {
+          const baseU = this.localEyeAglM < 18 ? 1.8 : this.localEyeAglM < 140 ? 4.8 : 10.5;
+          const sp = baseU * boost * dt;
+          const fwdX = -Math.sin(this.yaw);
+          const fwdZ = -Math.cos(this.yaw);
+          const rtX = Math.cos(this.yaw);
+          const rtZ = -Math.sin(this.yaw);
+          const mvLen = Math.hypot(fwdX * f + rtX * sd, fwdZ * f + rtZ * sd) || 1;
+          this.localPosX = THREE.MathUtils.clamp(
+            this.localPosX + ((fwdX * f + rtX * sd) / mvLen) * sp,
+            -86,
+            86
+          );
+          this.localPosZ = THREE.MathUtils.clamp(
+            this.localPosZ + ((fwdZ * f + rtZ * sd) / mvLen) * sp,
+            -86,
+            86
+          );
+          if (this.localEyeAglM <= 16) {
+            this.walkBobPhase += dt * 11;
+            bob = Math.abs(Math.sin(this.walkBobPhase)) * 0.035;
+          }
+          const geoPos = this.localStage.localXZToLatLon(this.localPosX, this.localPosZ);
+          const [px, py] = lonLatToPlaneXY(geoPos.lon, geoPos.lat);
+          this.obs.u = THREE.MathUtils.clamp((px / DISK_RAD + 1) / 2, 0, 1);
+          this.obs.v = THREE.MathUtils.clamp((py / DISK_RAD + 1) / 2, 0, 1);
+        }
+
+        const groundY = this.localStage.sampleWorldYAtXZ(this.localPosX, this.localPosZ);
+        const eyeUnits =
+          (this.localEyeAglM / 100) * Math.max(0.9, this.localGroundState.reliefScale * 0.85);
+        this.camera.position.set(this.localPosX, groundY + eyeUnits + bob, this.localPosZ);
+        this.camera.up.set(0, 1, 0);
+
+        const cosP = Math.cos(this.pitch);
+        const lookX = -Math.sin(this.yaw) * cosP;
+        const lookY = Math.sin(this.pitch);
+        const lookZ = -Math.cos(this.yaw) * cosP;
+        this.camera.lookAt(
+          this.camera.position.x + lookX * 90,
+          this.camera.position.y + lookY * 90,
+          this.camera.position.z + lookZ * 90
+        );
+
+        const aLocal = astro(this.simT);
+        const gLocal = this.obsGeo();
+        const sunLocal = azAlt(gLocal.lat, gLocal.lon, aLocal.sLat, aLocal.sLon);
+        this.localStage.setSunDirection(sunLocal.az, sunLocal.alt);
+
+        const dayFactorLocal = THREE.MathUtils.clamp((sunLocal.alt + 10) / 38, 0, 1);
+        this.skyDome.visible = true;
+        this.skyDome.scale.setScalar(0.024);
+        this.skyDome.position.copy(this.camera.position);
+        this.skyUniforms.uOpacity.value = 0.96;
+        this.skyUniforms.uUp.value.set(0, 1, 0);
+        this.skyUniforms.uDayFactor.value = dayFactorLocal;
+        const sAzRad = sunLocal.az * RAD_DEG;
+        const sAltRad = sunLocal.alt * RAD_DEG;
+        this.skyUniforms.uSunDir.value
+          .set(
+            Math.sin(sAzRad) * Math.cos(sAltRad),
+            Math.sin(sAltRad),
+            -Math.cos(sAzRad) * Math.cos(sAltRad)
+          )
+          .normalize();
+        const fR = THREE.MathUtils.lerp(0.07, 0.56, THREE.MathUtils.smoothstep(dayFactorLocal, 0.25, 0.85));
+        const fG = THREE.MathUtils.lerp(0.12, 0.78, THREE.MathUtils.smoothstep(dayFactorLocal, 0.25, 0.85));
+        const fB = THREE.MathUtils.lerp(0.24, 0.96, THREE.MathUtils.smoothstep(dayFactorLocal, 0.25, 0.85));
+        this.sceneFog.color.setRGB(fR, fG, fB);
+        this.sceneFog.density = 0.0042;
+
+        // Project local peaks, hills, rivers, towns & landmarks
+        const filterMode = this.localGroundState.filter;
+        for (const pf of this.localStage.getProjectedFeatures()) {
+          const el = this.localLabelEls.get(pf.feature.id);
+          if (!el) continue;
+          const kind = pf.feature.kind;
+          const matchesFilter =
+            filterMode === 'all' ||
+            (filterMode === 'peaks' && (kind === 'peak' || kind === 'hill')) ||
+            (filterMode === 'water' && (kind === 'river' || kind === 'lake')) ||
+            (filterMode === 'landmarks' && (kind === 'town' || kind === 'landmark'));
+          if (!this.localGroundState.showLabels || !matchesFilter) {
+            el.style.display = 'none';
+            continue;
+          }
+          this._v3.copy(pf.worldPos);
+          const dd = this.camera.position.distanceTo(this._v3);
+          this._v3.project(this.camera);
+          const vis =
+            this._v3.z < 1 &&
+            Math.abs(this._v3.x) < 1.03 &&
+            Math.abs(this._v3.y) < 1.03 &&
+            dd > 0.6 &&
+            dd < 210;
+          el.style.display = vis ? 'block' : 'none';
+          if (vis) {
+            const sc = Math.max(0.76, Math.min(1.06, Math.pow(42 / Math.max(dd, 16), 0.38)));
+            el.style.opacity = String(Math.max(0.5, 1 - dd / 220));
+            el.style.zIndex = String(Math.round(1.15e5 - dd * 100));
+            el.style.transform = `translate(${(this._v3.x * 0.5 + 0.5) * window.innerWidth}px,${
+              (-this._v3.y * 0.5 + 0.5) * window.innerHeight
+            }px) translate(-50%,-100%) scale(${sc})`;
+          }
+        }
+
+        this.renderer.clear();
+        this.renderer.render(this.scene, this.camera);
+
+        if ((this.hudTimer += dt) > 0.25) {
+          this.hudTimer = 0;
+          this.emitSnapshot(aLocal);
+        }
+        if (this.isSoftwareGl) this.afterDraw(tick);
+        else this.frameId = requestAnimationFrame(tick);
+        return;
+      }
+
+      this.disk.visible = true;
+      this.localStage.group.visible = false;
+      this.skyDome.scale.setScalar(1);
+      for (const el of this.localLabelEls.values()) {
+        if (el.style.display !== 'none') el.style.display = 'none';
+      }
+
       const curCamDist = this.eyeView
         ? this.eyeZoom
         : this.camera.position.distanceTo(this.controls.target);
@@ -3498,6 +4559,20 @@ export class EarthEngine {
       );
       const flightSnapNow = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat));
 
+      // Step world-record ocean yacht voyages + animated trimaran/bowsprit ride
+      const showYachts = this.layers.yachtRoutes && !isMagOnly && !underside;
+      this.yachtSystem.setVisible(showYachts);
+      this.yachtSystem.step(
+        dt,
+        timeSec,
+        (lon, lat) => this.hAt(lon, lat),
+        this.uniforms.uHS.value,
+        this.gK,
+        this.gY,
+        this.layers.flatOceans
+      );
+      const yachtSnapNow = this.yachtSystem.getStateSnapshot();
+
       // Step real-time 3D Weather Clouds, wind advection & rain/snow shafts
       const showWx = this.layers.weatherClouds && !isMagOnly && !underside;
       this.weatherSystem.setVisible(showWx);
@@ -3554,6 +4629,40 @@ export class EarthEngine {
         this.camera.position.copy(camPos);
         this.camera.up.copy(upWorld);
         this.camera.lookAt(camPos.clone().addScaledVector(lookDir, 220));
+      } else if (yachtSnapNow.bowView) {
+        this.controls.enabled = false;
+        this.disk.updateMatrixWorld();
+        this.yachtSystem.getActiveBowTransform(
+          timeSec,
+          (lon, lat) => this.hAt(lon, lat),
+          this.uniforms.uHS.value,
+          this.gK,
+          this.gY,
+          this.layers.flatOceans,
+          this._v3,
+          this._v3b,
+          this._v3c
+        );
+        const posWorld = this._v3.applyMatrix4(this.disk.matrixWorld);
+        const fwdWorld = this._v3b.transformDirection(this.disk.matrixWorld).normalize();
+        const upWorld = this._v3c.transformDirection(this.disk.matrixWorld).normalize();
+        const rightWorld = new THREE.Vector3().crossVectors(fwdWorld, upWorld).normalize();
+
+        const cosP = Math.cos(this.bowPitch);
+        const lookDir = new THREE.Vector3()
+          .addScaledVector(fwdWorld, Math.cos(this.bowYaw) * cosP)
+          .addScaledVector(rightWorld, Math.sin(this.bowYaw) * cosP)
+          .addScaledVector(upWorld, Math.sin(this.bowPitch))
+          .normalize();
+
+        // Mounted on front bow/pulpit of the yacht looking over the bowsprit
+        const camPos = posWorld
+          .clone()
+          .addScaledVector(upWorld, 2.4)
+          .addScaledVector(fwdWorld, 6.6);
+        this.camera.position.copy(camPos);
+        this.camera.up.copy(upWorld);
+        this.camera.lookAt(camPos.clone().addScaledVector(lookDir, 220));
       } else {
         this.camera.up.set(0, 1, 0);
         if (this.goal) {
@@ -3577,7 +4686,15 @@ export class EarthEngine {
         const surfRight = new THREE.Vector3().crossVectors(refAxis, surfUp).normalize();
         const surfNorth = new THREE.Vector3().crossVectors(surfUp, surfRight).normalize();
 
-        const sp = (this.keys.ShiftLeft || this.keys.ShiftRight ? 220 : 45) * dt;
+        const baseSpeed =
+          this.obs.agl <= 50
+            ? 12
+            : this.obs.agl <= 2500
+              ? 24
+              : this.obs.agl <= 20000
+                ? 54
+                : 130;
+        const sp = (this.keys.ShiftLeft || this.keys.ShiftRight ? baseSpeed * 3.0 : baseSpeed) * dt;
         const f =
           (this.keys.KeyW || this.keys.ArrowUp ? 1 : 0) -
           (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0);
@@ -3596,45 +4713,104 @@ export class EarthEngine {
             this.toggleEyeView(false, true);
           }
         }
+
+        const cosP = Math.cos(this.pitch);
+        const lookFwd = new THREE.Vector3()
+          .addScaledVector(surfNorth, -Math.cos(this.yaw) * cosP)
+          .addScaledVector(surfRight, -Math.sin(this.yaw) * cosP)
+          .addScaledVector(surfUp, Math.sin(this.pitch))
+          .normalize();
+
         if (this.eyeView && (f || sd)) {
-          const dx = -Math.sin(this.yaw) * f + Math.cos(this.yaw) * sd;
-          const dz = -Math.cos(this.yaw) * f - Math.sin(this.yaw) * sd;
-          const nu = this.obs.u + (dx * sp) / PLANE_W;
-          const nv = this.obs.v - (dz * sp) / PLANE_W;
-          if (this.inDisc(nu, nv)) {
-            this.obs.u = nu;
-            this.obs.v = nv;
+          const fwdTang = this._v3c.copy(lookFwd).addScaledVector(surfUp, -lookFwd.dot(surfUp));
+          if (fwdTang.lengthSq() < 1e-4) fwdTang.copy(surfNorth).multiplyScalar(-1);
+          fwdTang.normalize();
+          const rightTang = this._v3d.crossVectors(fwdTang, surfUp).normalize();
+          const mvWorld = this._v3e.copy(fwdTang).multiplyScalar(f).addScaledVector(rightTang, sd);
+          if (mvWorld.lengthSq() > 1e-6) {
+            mvWorld.normalize();
+            const invDiskQ = this._q1.setFromRotationMatrix(this.disk.matrixWorld).invert();
+            const mvLocal = mvWorld.applyQuaternion(invDiskQ);
+            if (this.gm > 0.5) {
+              const pSph = sphDir(gObs.lat, gObs.lon, this._v3);
+              pSph.addScaledVector(mvLocal, sp / (DISK_RAD / Math.PI)).normalize();
+              const newLat = THREE.MathUtils.clamp(
+                Math.asin(THREE.MathUtils.clamp(pSph.y, -1, 1)) / RAD_DEG,
+                -89.4,
+                89.4
+              );
+              const newLon = Math.atan2(pSph.x, pSph.z) / RAD_DEG;
+              const [px, py] = lonLatToPlaneXY(newLon, newLat);
+              this.obs.u = THREE.MathUtils.clamp((px / DISK_RAD + 1) / 2, 0, 1);
+              this.obs.v = THREE.MathUtils.clamp((py / DISK_RAD + 1) / 2, 0, 1);
+            } else {
+              const nu = this.obs.u + (mvLocal.x * sp) / PLANE_W;
+              const nv = this.obs.v - (mvLocal.z * sp) / PLANE_W;
+              if (this.inDisc(nu, nv)) {
+                this.obs.u = nu;
+                this.obs.v = nv;
+              }
+            }
             this.obs.bonus = 0;
-            this.applyObserver();
+            let bob = 0;
+            if (this.obs.agl <= 50) {
+              this.walkBobPhase += dt * 11;
+              bob = Math.abs(Math.sin(this.walkBobPhase)) * 0.22;
+            }
+            this.applyObserver(bob);
+            this.scheduleObserverWeather(false);
           }
         }
         if (this.eyeView) {
           this.disk.updateMatrixWorld();
           const baseWorld = this._v3.copy(this.leuchtturm.group.position).applyMatrix4(this.disk.matrixWorld);
-          const eyeElevation = 4.2 + Math.min(8.0, this.obs.agl * this.uniforms.uHS.value * 0.15);
-          const anchorWorld = baseWorld.clone().addScaledVector(surfUp, eyeElevation);
+          const anchorWorld = this._v3d.copy(baseWorld).addScaledVector(surfUp, 1.5);
 
-          const cosP = Math.cos(this.pitch);
-          const lookFwd = new THREE.Vector3()
-            .addScaledVector(surfNorth, -Math.cos(this.yaw) * cosP)
-            .addScaledVector(surfRight, -Math.sin(this.yaw) * cosP)
-            .addScaledVector(surfUp, Math.sin(this.pitch))
-            .normalize();
-
-          const camWorld = anchorWorld
-            .clone()
+          const camWorld = this._v3e
+            .copy(anchorWorld)
             .addScaledVector(lookFwd, -this.eyeZoom)
             .addScaledVector(surfUp, this.eyeZoom * 0.14);
 
           this.camera.position.copy(camWorld);
           this.camera.up.copy(surfUp);
-          this.camera.lookAt(camWorld.clone().addScaledVector(lookFwd, 180));
-          this.leuchtturm.group.visible = this.eyeZoom > 10;
-          if (this.eyeZoom > 10) {
-            this.leuchtturm.update(timeSec, Math.max(16, this.eyeZoom));
+          this.camera.lookAt(
+            camWorld.x + lookFwd.x * 180,
+            camWorld.y + lookFwd.y * 180,
+            camWorld.z + lookFwd.z * 180
+          );
+          this.leuchtturm.group.visible = this.eyeZoom > 6;
+          if (this.eyeZoom > 6) {
+            this.leuchtturm.update(timeSec, Math.max(22, this.eyeZoom));
+          }
+
+          // Project crisp NPC movement indicator badge cleanly above Lighthouse finial
+          if (this.eyeZoom > 6 && !underside) {
+            const topWorld = this._v3.copy(baseWorld).addScaledVector(surfUp, 4.6);
+            topWorld.project(this.camera);
+            const inView = topWorld.z < 1 && Math.abs(topWorld.x) < 1.02 && Math.abs(topWorld.y) < 1.02;
+            this.npcHintEl.style.display = inView ? 'block' : 'none';
+            if (inView) {
+              const modeText =
+                this.obs.agl <= 50
+                  ? 'Walking Terrain'
+                  : this.obs.agl >= 1000
+                    ? `Flying ${this.obs.agl >= 10000 ? Math.round(this.obs.agl / 1000) : (this.obs.agl / 1000).toFixed(1)} km`
+                    : `Hovering ${Math.round(this.obs.agl)} m`;
+              this.npcHintEl.textContent = `🏮 ${modeText} · WASD to move`;
+              this.npcHintEl.style.zIndex = '110000';
+              this.npcHintEl.style.transform = `translate(${(topWorld.x * 0.5 + 0.5) * window.innerWidth}px,${
+                (-topWorld.y * 0.5 + 0.5) * window.innerHeight
+              }px) translate(-50%,-115%) scale(0.92)`;
+            }
+          } else {
+            this.npcHintEl.style.display = 'none';
           }
         }
-      } else if (!flightSnapNow.cockpitView) {
+      } else {
+        this.npcHintEl.style.display = 'none';
+      }
+
+      if (!this.eyeView && !flightSnapNow.cockpitView && !yachtSnapNow.bowView) {
         this.leuchtturm.group.visible = true;
         const camDist = this.camera.position.distanceTo(this.leuchtturm.group.position);
         this.leuchtturm.update(timeSec, camDist);
@@ -3654,16 +4830,23 @@ export class EarthEngine {
           const dist = this.camera.position.distanceTo(this.controls.target);
           const boost = this.keys.ShiftLeft || this.keys.ShiftRight ? 3.0 : 1.0;
 
+          if ((f || sd) && this.wasdTarget === 'lighthouse') {
+            // Walk the Lighthouse NPC smoothly across the terrain surface relative to camera heading
+            const stepScale = THREE.MathUtils.clamp(dist / 2200, 0.015, 0.12) * boost * dt;
+            this.moveLighthouseAlongCamera(f, sd, stepScale);
+          }
+
           if (this.gm > 0.5) {
-            // In Globe mode, WASD orbits smoothly around the globe surface + R/F zooms
             const off = this._v3.copy(this.camera.position).sub(this.controls.target);
             this._sph.setFromVector3(off);
-            this._sph.theta -= sd * 1.15 * boost * dt;
-            this._sph.phi = THREE.MathUtils.clamp(
-              this._sph.phi - f * 1.05 * boost * dt,
-              0.05,
-              Math.PI - 0.05
-            );
+            if (this.wasdTarget === 'map') {
+              this._sph.theta -= sd * 0.65 * boost * dt;
+              this._sph.phi = THREE.MathUtils.clamp(
+                this._sph.phi - f * 0.6 * boost * dt,
+                0.05,
+                Math.PI - 0.05
+              );
+            }
             if (rot) this._sph.theta -= rot * 1.2 * dt;
             if (zm) {
               this._sph.radius = THREE.MathUtils.clamp(
@@ -3675,36 +4858,40 @@ export class EarthEngine {
             off.setFromSpherical(this._sph);
             this.camera.position.copy(this.controls.target).add(off);
           } else {
-            // Flat / Tilted / Flipped Disk mode: pan camera + target across screen-horizontal or disk plane
-            this.camera.getWorldDirection(this._v3);
-            this._v3.y = 0;
-            if (this._v3.lengthSq() < 1e-4) {
-              this._v3.copy(this.camera.up).applyQuaternion(this.camera.quaternion);
+            if (this.wasdTarget === 'map' && (f || sd)) {
+              // Gentle part-for-part minimal map pan by default (Shift = 3x fast sweep)
+              this.camera.getWorldDirection(this._v3);
               this._v3.y = 0;
+              if (this._v3.lengthSq() < 1e-4) {
+                this._v3.copy(this.camera.up).applyQuaternion(this.camera.quaternion);
+                this._v3.y = 0;
+              }
+              if (this._v3.lengthSq() < 1e-6) this._v3.set(0, 0, -1);
+              this._v3.normalize();
+              const rt = this._v3b.set(-this._v3.z, 0, this._v3.x);
+              const panSpeed = Math.max(dist, 30) * 0.52 * boost * dt;
+              const mv = this._v3c
+                .copy(this._v3)
+                .multiplyScalar(f)
+                .addScaledVector(rt, sd)
+                .multiplyScalar(panSpeed);
+              this.camera.position.add(mv);
+              this.controls.target.add(mv);
             }
-            if (this._v3.lengthSq() < 1e-6) this._v3.set(0, 0, -1);
-            this._v3.normalize();
-            const rt = this._v3b.set(-this._v3.z, 0, this._v3.x);
-            const panSpeed = Math.max(dist, 35) * 0.92 * boost * dt;
-            const mv = this._v3c
-              .copy(this._v3)
-              .multiplyScalar(f)
-              .addScaledVector(rt, sd)
-              .multiplyScalar(panSpeed);
-            this.camera.position.add(mv);
-            this.controls.target.add(mv);
 
-            const off = this._v3.copy(this.camera.position).sub(this.controls.target);
-            if (rot) off.applyAxisAngle(this._up, -rot * 1.25 * dt);
-            if (zm) {
-              const nextLen = THREE.MathUtils.clamp(
-                off.length() * Math.exp(zm * 1.35 * boost * dt),
-                8,
-                90000
-              );
-              off.setLength(nextLen);
+            if (rot || zm) {
+              const off = this._v3.copy(this.camera.position).sub(this.controls.target);
+              if (rot) off.applyAxisAngle(this._up, -rot * 1.25 * dt);
+              if (zm) {
+                const nextLen = THREE.MathUtils.clamp(
+                  off.length() * Math.exp(zm * 1.35 * boost * dt),
+                  8,
+                  90000
+                );
+                off.setLength(nextLen);
+              }
+              this.camera.position.copy(this.controls.target).add(off);
             }
-            this.camera.position.copy(this.controls.target).add(off);
           }
         }
       }
@@ -3870,19 +5057,108 @@ export class EarthEngine {
 
         it.el.style.display = vis ? 'block' : 'none';
         if (vis) {
-          const refDist = this.eyeView ? 260 : 250;
-          const rawSc = Math.pow(refDist / Math.max(dd, 130), 0.78);
-          const sc = Math.max(0.42, Math.min(0.92, rawSc));
+          const refDist = this.eyeView ? 280 : 275;
+          const rawSc = Math.pow(refDist / Math.max(dd, 130), 0.72);
+          const sc = Math.max(0.62, Math.min(1.04, rawSc));
           const distFade =
             isPointType && this.eyeView
-              ? Math.max(0.28, 1 - (geoKm / 1000) * 0.65)
-              : Math.max(0.32, Math.min(0.92, sc * 1.1));
+              ? Math.max(0.38, 1 - (geoKm / 1000) * 0.58)
+              : Math.max(0.45, Math.min(0.98, sc * 1.1));
           it.el.style.opacity = String(distFade);
           it.el.style.zIndex = String(Math.round(1e5 - dd));
           it.el.style.transform = `translate(${(this._v3.x * 0.5 + 0.5) * window.innerWidth}px,${
             (-this._v3.y * 0.5 + 0.5) * window.innerHeight
           }px) translate(-50%,-100%) scale(${sc})`;
         }
+      }
+
+      // Project crisp airport & yacht port badges on active routes
+      if (this.layers.flightRoutes && !isMagOnly) {
+        const anchors = this.flightSystem.getActiveStopAnchors();
+        const activeKeys = new Set(anchors.map((a) => a.key));
+        for (const [k, el] of this.airportLabelEls.entries()) {
+          if (!activeKeys.has(k)) el.style.display = 'none';
+        }
+        for (const aStop of anchors) {
+          let el = this.airportLabelEls.get(aStop.key);
+          if (!el) {
+            el = document.createElement('div');
+            el.className = 'map-label airport';
+            el.textContent = `✈ ${aStop.iata} · ${aStop.city}`;
+            el.onclick = (ev) => {
+              ev.stopPropagation();
+              this.setObserver(aStop.lon, aStop.lat, null, aStop.city);
+              this.setEyeAltitudePreset('lighthouse');
+            };
+            this.labelLayer.appendChild(el);
+            this.airportLabelEls.set(aStop.key, el);
+          }
+          this._v3.copy(aStop.pos).applyMatrix4(this.disk.matrixWorld);
+          const worldPos = this._v3b.copy(this._v3);
+          this._v3.project(this.camera);
+          let vis = this._v3.z < 1 && Math.abs(this._v3.x) < 1.04 && Math.abs(this._v3.y) < 1.04;
+          if (this.gm > 0.5 && vis) {
+            const nr = worldPos.clone().normalize();
+            const toCam = this._v3c.copy(this.camera.position).sub(worldPos);
+            if (nr.dot(toCam) <= 0) vis = false;
+          }
+          el.style.display = vis ? 'block' : 'none';
+          if (vis) {
+            const dd = this.camera.position.distanceTo(worldPos);
+            const sc = Math.max(0.68, Math.min(1.0, Math.pow(360 / Math.max(dd, 140), 0.55)));
+            el.style.zIndex = String(Math.round(1.05e5 - dd));
+            el.style.transform = `translate(${(this._v3.x * 0.5 + 0.5) * window.innerWidth}px,${
+              (-this._v3.y * 0.5 + 0.5) * window.innerHeight
+            }px) translate(-50%,-135%) scale(${sc})`;
+          }
+        }
+      } else {
+        for (const el of this.airportLabelEls.values()) el.style.display = 'none';
+      }
+
+      if (showYachts) {
+        const ports = this.yachtSystem.getActivePortAnchors();
+        const activePortKeys = new Set(ports.map((p) => p.key));
+        for (const [k, el] of this.portLabelEls.entries()) {
+          if (!activePortKeys.has(k)) el.style.display = 'none';
+        }
+        for (const pt of ports) {
+          let el = this.portLabelEls.get(pt.key);
+          if (!el) {
+            el = document.createElement('div');
+            el.className = 'map-label airport';
+            el.style.borderColor = 'rgba(45, 212, 191, 0.55)';
+            el.style.color = '#ccfbf1';
+            el.textContent = `⛵ ${pt.code} · ${pt.name}`;
+            el.onclick = (ev) => {
+              ev.stopPropagation();
+              this.setObserver(pt.lon, pt.lat, null, pt.name);
+              this.setEyeAltitudePreset('lighthouse');
+            };
+            this.labelLayer.appendChild(el);
+            this.portLabelEls.set(pt.key, el);
+          }
+          this._v3.copy(pt.pos).applyMatrix4(this.disk.matrixWorld);
+          const worldPos = this._v3b.copy(this._v3);
+          this._v3.project(this.camera);
+          let vis = this._v3.z < 1 && Math.abs(this._v3.x) < 1.04 && Math.abs(this._v3.y) < 1.04;
+          if (this.gm > 0.5 && vis) {
+            const nr = worldPos.clone().normalize();
+            const toCam = this._v3c.copy(this.camera.position).sub(worldPos);
+            if (nr.dot(toCam) <= 0) vis = false;
+          }
+          el.style.display = vis ? 'block' : 'none';
+          if (vis) {
+            const dd = this.camera.position.distanceTo(worldPos);
+            const sc = Math.max(0.65, Math.min(0.95, Math.pow(360 / Math.max(dd, 140), 0.55)));
+            el.style.zIndex = String(Math.round(1.04e5 - dd));
+            el.style.transform = `translate(${(this._v3.x * 0.5 + 0.5) * window.innerWidth}px,${
+              (-this._v3.y * 0.5 + 0.5) * window.innerHeight
+            }px) translate(-50%,-135%) scale(${sc})`;
+          }
+        }
+      } else {
+        for (const el of this.portLabelEls.values()) el.style.display = 'none';
       }
 
       // Project live 3D Weather & Cloud Genus Callouts
@@ -4036,8 +5312,9 @@ export class EarthEngine {
         this.callbacks.onCupCanvasUpdate?.(S.az, S.alt);
       }
 
-      // Update procedural atmospheric Sky Dome & horizon haze for Eye View and low-altitude scenic city framing
+      // Update procedural atmospheric Sky Dome & horizon haze for Eye View, Bow View and low-altitude scenic city framing
       const inCockpit = flightSnapNow.cockpitView;
+      const inBow = yachtSnapNow.bowView;
       const gObsSky = this.obsGeo();
       const sAltObs = azAlt(gObsSky.lat, gObsSky.lon, a.sLat, a.sLon).alt;
       const dayFactor = THREE.MathUtils.clamp((sAltObs + 10) / 38, 0, 1);
@@ -4047,7 +5324,7 @@ export class EarthEngine {
           : this.gm < 0.001 && !underside && !isMagOnly && curCamDist < 380
             ? THREE.MathUtils.clamp((380 - curCamDist) / 220, 0, 0.92)
             : 0;
-      const skyOp = inCockpit ? 0 : lowCamSky;
+      const skyOp = inCockpit ? 0 : inBow ? 0.78 : lowCamSky;
       this.skyUniforms.uOpacity.value = skyOp;
       this.skyDome.visible = skyOp > 0.01;
       if (this.skyDome.visible) {
@@ -4176,7 +5453,7 @@ export class EarthEngine {
 
   private emitSnapshot(a = astro(this.simT)) {
     const t = new Date(this.simT);
-    const doy = Math.floor((this.simT - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5) + 1;
+    const doy = Math.floor((this.simT - utcYearStartMs(t.getUTCFullYear())) / 864e5) + 1;
     const g = this.obsGeo();
     const S = azAlt(g.lat, g.lon, a.sLat, a.sLon);
     const M = azAlt(g.lat, g.lon, a.mLat, a.mLon);
@@ -4237,14 +5514,19 @@ export class EarthEngine {
       flipDeg: Math.round(((this.flipDeg % 360) + 360) % 360),
       flipAxis: this.flipAxis,
       eyeView: this.eyeView,
+      wasdTarget: this.wasdTarget,
       ride: this.ride,
       speedValue: this.speedValue,
+      timeSpeed: this.anaMode ? 86400 * this.timeDir : this.speed,
+      timeSpeedMag: this.speedMag,
+      timeDir: this.timeDir,
       simTimeMs: this.simT,
       dayOfYear: doy,
       exaggeration: Math.round(this.exBlend()),
       bandStep: this.uniforms.uBand.value,
-      agl: this.obs.agl,
+      agl: this.localGroundState.active ? this.localEyeAglM : this.obs.agl,
       meshDetail: this.N,
+      wireframeColor: this.wireframeColor,
       polarityDir: (this.magSystem.uniforms.uDir.value >= 0 ? 1 : -1) as 1 | -1,
       sunLat: a.sLat,
       sunLon: a.sLon,
@@ -4257,9 +5539,17 @@ export class EarthEngine {
       sunMoonSepDeg: a.e / RAD_DEG,
       obsLat: g.lat,
       obsLon: g.lon,
-      obsGroundAlt: this.obs.ground,
-      obsAlt: this.obs.alt,
+      obsGroundAlt: this.localGroundState.active && this.localStage.getPack()
+        ? Math.round(this.localStage.sampleGroundMetersAtXZ(this.localPosX, this.localPosZ))
+        : this.obs.ground,
+      obsAlt: this.localGroundState.active && this.localStage.getPack()
+        ? Math.round(
+            this.localStage.sampleGroundMetersAtXZ(this.localPosX, this.localPosZ) +
+              this.localEyeAglM
+          )
+        : this.obs.alt,
       obsLocationLabel: this.resolveLocationLabel(g.lat, g.lon, this.obs.ground),
+      obsWeather: { ...this.obsWeather },
       obsSunAlt: S.alt,
       obsSunAz: S.az,
       obsSunDayMin: mn,
@@ -4272,9 +5562,11 @@ export class EarthEngine {
       compassHeading: `${(90 - 180 * rr).toFixed(1)}° ${(Math.atan2(lc.x, lc.z) / RAD_DEG).toFixed(1)}°`,
       compassEastLabel: underside ? 'W' : 'E',
       compassWestLabel: underside ? 'E' : 'W',
-      camDist: this.eyeView
-        ? Math.round(this.eyeZoom)
-        : Math.round(this.camera.position.distanceTo(this.controls.target)),
+      camDist: this.localGroundState.active
+        ? Math.round(this.localEyeAglM)
+        : this.eyeView
+          ? Math.round(this.eyeZoom)
+          : Math.round(this.camera.position.distanceTo(this.controls.target)),
       camRotDeg: Math.round(this.getCamRotDeg()),
       activePresetLabel: this.activePresetLabel,
       activeEclipseId: this.activeEclipseId,
@@ -4286,8 +5578,10 @@ export class EarthEngine {
         totalKm: rulerStats.totalKm,
       },
       flight: this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)),
+      yacht: this.yachtSystem.getStateSnapshot(),
       weather: this.weatherSystem.getSnapshot(),
       disasters: this.disasterSystem.getSnapshot(),
+      localGround: { ...this.localGroundState },
     });
   }
 
@@ -4305,8 +5599,25 @@ export class EarthEngine {
       el.remove();
     }
     this.wxLabelEls.clear();
+    for (const el of this.airportLabelEls.values()) {
+      el.remove();
+    }
+    this.airportLabelEls.clear();
+    for (const el of this.portLabelEls.values()) {
+      el.remove();
+    }
+    this.portLabelEls.clear();
+    for (const el of this.localLabelEls.values()) {
+      el.remove();
+    }
+    this.localLabelEls.clear();
     this.cuspLabelEl.remove();
     this.cernLabelEl.remove();
+    this.npcHintEl.remove();
+    if (this.obsWeatherDebounceTimer !== null) {
+      window.clearTimeout(this.obsWeatherDebounceTimer);
+      this.obsWeatherDebounceTimer = null;
+    }
 
     if (this.lidarPatchMesh) {
       this.lidarPatchGroup.remove(this.lidarPatchMesh);
@@ -4316,11 +5627,17 @@ export class EarthEngine {
     }
 
     this.clearRuler();
+    this.localStage.dispose();
     this.leuchtturm.dispose();
+    this.npcGroundRing.geometry.dispose();
+    (this.npcGroundRing.material as THREE.Material).dispose();
+    this.npcPlumbLine.geometry.dispose();
+    (this.npcPlumbLine.material as THREE.Material).dispose();
     this.magSystem.dispose();
     this.auroraSystem.dispose();
     this.bathymetryFlow.dispose();
     this.flightSystem.dispose();
+    this.yachtSystem.dispose();
     this.weatherSystem.dispose();
     this.disasterSystem.dispose();
 

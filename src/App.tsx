@@ -7,12 +7,18 @@ import { DisasterDetailCard } from './components/DisasterDetailCard';
 import { FlightCockpitCard } from './components/FlightCockpitCard';
 import { ImpressumModal } from './components/ImpressumModal';
 import { LidarSiteOverlay } from './components/LidarSiteOverlay';
+import { LocalGroundHud } from './components/LocalGroundHud';
 import { MainInspectionBar } from './components/MainInspectionBar';
 import { MobileNavBar } from './components/MobileNavBar';
+import { MobileThumbPad } from './components/MobileThumbPad';
 import { NavigatorRig } from './components/NavigatorRig';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { SunTravelBar } from './components/SunTravelBar';
+import { VehicleFrameOverlay } from './components/VehicleFrameOverlay';
 import { WeatherPanel } from './components/WeatherPanel';
+import { YachtJourneyCard } from './components/YachtJourneyCard';
 import { EarthEngine } from './engine/EarthEngine';
+import { DEFAULT_WIREFRAME_COLOR } from './engine/astronomy';
 import { ContextMenuState, EngineSnapshot, LayerToggles } from './types/earth';
 
 const INITIAL_SNAPSHOT: EngineSnapshot = {
@@ -39,11 +45,16 @@ const INITIAL_SNAPSHOT: EngineSnapshot = {
   flipDeg: 0,
   flipAxis: 'x',
   eyeView: false,
+  wasdTarget: 'lighthouse',
   ride: null,
   speedValue: '1',
+  timeSpeed: 1,
+  timeSpeedMag: 1,
+  timeDir: 1,
   simTimeMs: Date.now(),
   dayOfYear: 1,
   exaggeration: 101,
+  wireframeColor: DEFAULT_WIREFRAME_COLOR,
   bandStep: 500,
   agl: 0,
   meshDetail: 1024,
@@ -62,6 +73,21 @@ const INITIAL_SNAPSHOT: EngineSnapshot = {
   obsGroundAlt: 4808,
   obsAlt: 4808,
   obsLocationLabel: 'Mont Blanc',
+  obsWeather: {
+    status: 'idle',
+    placeName: 'Mont Blanc',
+    lat: 45.833,
+    lon: 6.865,
+    tempC: null,
+    humidityPct: null,
+    pressureHpa: null,
+    windKmh: null,
+    windDirDeg: null,
+    cloudTotalPct: null,
+    wmoCode: null,
+    wmoLabel: 'Loading weather…',
+    precipKind: 'none',
+  },
   obsSunAlt: 0,
   obsSunAz: 180,
   obsSunDayMin: -20,
@@ -95,6 +121,7 @@ const INITIAL_SNAPSHOT: EngineSnapshot = {
     seaDots: true,
     seaLines: false,
     flightRoutes: false,
+    yachtRoutes: false,
     weatherClouds: false,
     disasters: false,
     historyMap: false,
@@ -132,6 +159,21 @@ const INITIAL_SNAPSHOT: EngineSnapshot = {
     totalKm: 20450,
     flownKm: 0,
   },
+  yacht: {
+    activeRouteId: 'jules-verne',
+    playing: true,
+    speedMult: 1500,
+    progress: 0,
+    bowView: false,
+    curLat: 48.46,
+    curLon: -5.2,
+    curKnots: 26.8,
+    headingDeg: 198,
+    legIndex: 0,
+    legLabel: 'USH → CAN',
+    totalNm: 26412,
+    sailedNm: 0,
+  },
   weather: {
     status: 'idle',
     lastUpdatedIso: null,
@@ -156,6 +198,29 @@ const INITIAL_SNAPSHOT: EngineSnapshot = {
     selectedId: null,
     earthquakes: [],
     volcanoes: [],
+  },
+  localGround: {
+    active: false,
+    status: 'idle',
+    dataSource: 'hd-live',
+    areaLabel: 'Mont Blanc',
+    centerLat: 45.833,
+    centerLon: 6.865,
+    radiusKm: 9,
+    resolutionM: 28,
+    minAltM: 0,
+    maxAltM: 4808,
+    eyeAglM: 28,
+    reliefScale: 1.35,
+    wireframe: false,
+    showRivers: true,
+    showLabels: true,
+    filter: 'all',
+    pinnedOffline: false,
+    features: [],
+    waterwaysCount: 0,
+    savedAreas: [],
+    errorText: null,
   },
 };
 
@@ -192,12 +257,16 @@ export default function App() {
   );
   const [sunBarMinimized, setSunBarMinimized] = useState(false);
   const [flightHudOpen, setFlightHudOpen] = useState(false);
+  const [yachtHudOpen, setYachtHudOpen] = useState(false);
   const [weatherPanelOpen, setWeatherPanelOpen] = useState(false);
+  const [mobilePadOpen, setMobilePadOpen] = useState(false);
   const [lidarCardOpen, setLidarCardOpen] = useState(true);
   const [mobileBarVisible, setMobileBarVisible] = useState(true);
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(INITIAL_CONTEXT_MENU);
   const [cupSun, setCupSun] = useState({ az: 180, alt: 30 });
   const [impressumOpen, setImpressumOpen] = useState(false);
+  const [gpsBusy, setGpsBusy] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
 
   const isCompactViewport = () =>
     typeof window !== 'undefined' && window.innerWidth < 768;
@@ -209,7 +278,9 @@ export default function App() {
         setNavRigOpen(false);
         setSunBarVisible(false);
         setFlightHudOpen(false);
+        setYachtHudOpen(false);
         setWeatherPanelOpen(false);
+        setMobilePadOpen(false);
       }
       return next;
     });
@@ -228,7 +299,9 @@ export default function App() {
           setDrawerOpen(false);
           setSunBarVisible(false);
           setFlightHudOpen(false);
+          setYachtHudOpen(false);
           setWeatherPanelOpen(false);
+          setMobilePadOpen(false);
         }
       }
       return next;
@@ -242,7 +315,9 @@ export default function App() {
         setDrawerOpen(false);
         setNavRigOpen(false);
         setFlightHudOpen(false);
+        setYachtHudOpen(false);
         setWeatherPanelOpen(false);
+        setMobilePadOpen(false);
       }
       return next;
     });
@@ -252,11 +327,33 @@ export default function App() {
     setFlightHudOpen((prev) => {
       const next = !prev;
       engineRef.current?.setLayer('flightRoutes', next);
-      if (next && isCompactViewport()) {
-        setWeatherPanelOpen(false);
-        setDrawerOpen(false);
-        setNavRigOpen(false);
-        setSunBarVisible(false);
+      if (next) {
+        setYachtHudOpen(false);
+        if (isCompactViewport()) {
+          setWeatherPanelOpen(false);
+          setDrawerOpen(false);
+          setNavRigOpen(false);
+          setSunBarVisible(false);
+          setMobilePadOpen(false);
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleYachtHud = useCallback(() => {
+    setYachtHudOpen((prev) => {
+      const next = !prev;
+      engineRef.current?.setLayer('yachtRoutes', next);
+      if (next) {
+        setFlightHudOpen(false);
+        if (isCompactViewport()) {
+          setWeatherPanelOpen(false);
+          setDrawerOpen(false);
+          setNavRigOpen(false);
+          setSunBarVisible(false);
+          setMobilePadOpen(false);
+        }
       }
       return next;
     });
@@ -269,9 +366,11 @@ export default function App() {
         engineRef.current?.refreshWeather();
         if (isCompactViewport()) {
           setFlightHudOpen(false);
+          setYachtHudOpen(false);
           setDrawerOpen(false);
           setNavRigOpen(false);
           setSunBarVisible(false);
+          setMobilePadOpen(false);
         }
       } else {
         engineRef.current?.setLayer('weatherClouds', false);
@@ -280,15 +379,107 @@ export default function App() {
     });
   }, []);
 
+  const toggleMobilePad = useCallback(() => {
+    setMobilePadOpen((prev) => {
+      const next = !prev;
+      if (next && isCompactViewport()) {
+        setDrawerOpen(false);
+        setNavRigOpen(false);
+        setFlightHudOpen(false);
+        setYachtHudOpen(false);
+        setWeatherPanelOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const launchYachtRecord = useCallback((routeId: string, bowView = false) => {
+    engineRef.current?.setLayer('yachtRoutes', true);
+    engineRef.current?.selectYachtRoute(routeId);
+    engineRef.current?.setYachtPlaying(true);
+    if (bowView) {
+      engineRef.current?.toggleYachtBowView(true);
+    }
+    setYachtHudOpen(true);
+    setFlightHudOpen(false);
+    setWeatherPanelOpen(false);
+    if (isCompactViewport()) {
+      setDrawerOpen(false);
+      setNavRigOpen(false);
+      setSunBarVisible(false);
+      setMobilePadOpen(false);
+    }
+  }, []);
+
+  const launchFlightRecord = useCallback((routeId: string, cockpitView = false) => {
+    engineRef.current?.setLayer('flightRoutes', true);
+    engineRef.current?.selectFlightRoute(routeId);
+    engineRef.current?.setFlightPlaying(true);
+    if (cockpitView) {
+      engineRef.current?.toggleFlightCockpitView(true);
+    }
+    setFlightHudOpen(true);
+    setYachtHudOpen(false);
+    setWeatherPanelOpen(false);
+    if (isCompactViewport()) {
+      setDrawerOpen(false);
+      setNavRigOpen(false);
+      setSunBarVisible(false);
+      setMobilePadOpen(false);
+    }
+  }, []);
+
   const enterZenMode = useCallback(() => {
     setDrawerOpen(false);
     setMainBarVisible(false);
     setNavRigOpen(false);
     setSunBarVisible(false);
     setFlightHudOpen(false);
+    setYachtHudOpen(false);
     setWeatherPanelOpen(false);
+    setMobilePadOpen(false);
     setMobileBarVisible(false);
   }, []);
+
+  const collapseSecondaryPanelsOnMobile = useCallback(() => {
+    if (!isCompactViewport()) return;
+    setDrawerOpen(false);
+    setNavRigOpen(false);
+    setSunBarVisible(false);
+    setFlightHudOpen(false);
+    setYachtHudOpen(false);
+    setWeatherPanelOpen(false);
+  }, []);
+
+  const handleUseMyGps = useCallback(() => {
+    setGpsError(null);
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsError('GPS geolocation is unavailable in this browser. Pick a city or tap anywhere on the map.');
+      return;
+    }
+    setGpsBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGpsBusy(false);
+        setGpsError(null);
+        collapseSecondaryPanelsOnMobile();
+        void engineRef.current?.enterLocalGroundExplorer(
+          pos.coords.latitude,
+          pos.coords.longitude,
+          'My GPS Area'
+        );
+      },
+      (err) => {
+        setGpsBusy(false);
+        setGpsError(
+          err.code === err.PERMISSION_DENIED
+            ? 'Location permission denied. Allow GPS access or select any place to inspect its HD ground terrain.'
+            : 'Unable to determine GPS position right now.'
+        );
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  }, [collapseSecondaryPanelsOnMobile]);
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -321,6 +512,13 @@ export default function App() {
       {/* Projected 3D map labels */}
       <div ref={labelLayerRef} className="fixed inset-0 pointer-events-none z-10 overflow-hidden" />
 
+      {/* Cockpit Windshield Struts / Yacht Bow Frame Overlay */}
+      <VehicleFrameOverlay
+        flight={snap.flight}
+        yacht={snap.yacht}
+        globeMode={snap.globeMode}
+      />
+
       {/* Loading / error overlay */}
       {(!snap.loaded || snap.errorText) && (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#03050a]/95 px-6 text-center">
@@ -339,14 +537,21 @@ export default function App() {
         onToggleOpen={toggleDrawer}
         snap={snap}
         flightHudOpen={flightHudOpen}
+        yachtHudOpen={yachtHudOpen}
         weatherPanelOpen={weatherPanelOpen}
         onToggleFlightHud={toggleFlightHud}
+        onToggleYachtHud={toggleYachtHud}
         onToggleWeatherPanel={toggleWeatherPanel}
+        onLaunchYachtRecord={launchYachtRecord}
+        onLaunchFlightRecord={launchFlightRecord}
         onSelectPlace={(id) => {
           setLidarCardOpen(true);
           engineRef.current?.goToPlace(id);
         }}
-        onApplyPreset={(id) => engineRef.current?.applyPreset(id)}
+        onApplyPreset={(id) => {
+          if (id === 'localGroundHd') collapseSecondaryPanelsOnMobile();
+          engineRef.current?.applyPreset(id);
+        }}
         onSelectEclipse={(eclipse) => engineRef.current?.goToEclipse(eclipse)}
         onJumpLunarPhase={(elongDeg, offsetDays, lookAtSky) =>
           engineRef.current?.jumpToLunarPhase(elongDeg, offsetDays, lookAtSky)
@@ -356,6 +561,7 @@ export default function App() {
           if (m === 'weather') {
             setWeatherPanelOpen(true);
             setFlightHudOpen(false);
+            setYachtHudOpen(false);
           }
           engineRef.current?.setMode(m);
         }}
@@ -373,6 +579,7 @@ export default function App() {
         onSetCernActive={(en) => engineRef.current?.setCernActive(en)}
         onSetCernMode={(m) => engineRef.current?.setCernMode(m)}
         onSetExaggeration={(v) => engineRef.current?.setExaggeration(v)}
+        onSetWireframeColor={(hex) => engineRef.current?.setWireframeColor(hex)}
         onSetBandStep={(v) => engineRef.current?.setBandStep(v)}
         onSetAgl={(v) => engineRef.current?.setAgl(v)}
         onSetMeshDetail={(d) => engineRef.current?.setMeshDetail(d)}
@@ -380,6 +587,7 @@ export default function App() {
           engineRef.current?.setLayer(k, val);
           if (k === 'navRig') setNavRigOpen(Boolean(val));
           if (k === 'flightRoutes') setFlightHudOpen(Boolean(val));
+          if (k === 'yachtRoutes') setYachtHudOpen(Boolean(val));
           if (k === 'weatherClouds') {
             if (val) {
               setWeatherPanelOpen(true);
@@ -400,6 +608,8 @@ export default function App() {
         onSetDisasterFilters={(opts) => engineRef.current?.setDisasterFilters(opts)}
         onSelectDisaster={(id) => engineRef.current?.selectDisaster(id)}
         onFocusRingOfFire={() => engineRef.current?.focusRingOfFire()}
+        onUseMyGps={handleUseMyGps}
+        gpsBusy={gpsBusy}
       />
 
       {/* Main-Window Inspection Mode Tabs, Projection/Camera, Go-To Selector, NPC Location & Ruler */}
@@ -408,6 +618,7 @@ export default function App() {
         visible={mainBarVisible}
         drawerOpen={drawerOpen}
         flightHudOpen={flightHudOpen}
+        yachtHudOpen={yachtHudOpen}
         weatherPanelOpen={weatherPanelOpen}
         onShow={() => setMainBarVisible(true)}
         onHide={() => setMainBarVisible(false)}
@@ -416,6 +627,7 @@ export default function App() {
           if (m === 'weather') {
             setWeatherPanelOpen(true);
             setFlightHudOpen(false);
+            setYachtHudOpen(false);
           }
           engineRef.current?.setMode(m);
         }}
@@ -428,7 +640,12 @@ export default function App() {
         onGlobeBodyView={(w) => engineRef.current?.setGlobeBodyView(w)}
         onCameraPresetView={(v) => engineRef.current?.setCameraPresetView(v)}
         onToggleEyeView={() => engineRef.current?.toggleEyeView()}
+        onSelectEyeAltitudePreset={(p) => {
+          if (p === 'localDetail') collapseSecondaryPanelsOnMobile();
+          engineRef.current?.setEyeAltitudePreset(p);
+        }}
         onToggleFlightHud={toggleFlightHud}
+        onToggleYachtHud={toggleYachtHud}
         onToggleWeatherPanel={toggleWeatherPanel}
         onUndoRuler={() => engineRef.current?.undoRulerPoint()}
         onFinishRulerPlacing={() => engineRef.current?.setRulerActive(false)}
@@ -455,13 +672,32 @@ export default function App() {
         />
       )}
 
+      {/* World-Record Yacht Voyages & Front-of-Boat Bow View Card */}
+      {yachtHudOpen && !flightHudOpen && (
+        <YachtJourneyCard
+          yacht={snap.yacht}
+          globeMode={snap.globeMode}
+          navRigVisible={snap.layers.navRig && navRigOpen}
+          onClose={() => {
+            engineRef.current?.setLayer('yachtRoutes', false);
+            setYachtHudOpen(false);
+          }}
+          onSelectRoute={(id) => engineRef.current?.selectYachtRoute(id)}
+          onSetPlaying={(pl) => engineRef.current?.setYachtPlaying(pl)}
+          onSetSpeed={(sp) => engineRef.current?.setYachtSpeed(sp)}
+          onSetProgress={(p) => engineRef.current?.setYachtProgress(p)}
+          onToggleBowView={() => engineRef.current?.toggleYachtBowView()}
+          onToggleGlobe={() => engineRef.current?.toggleGlobe()}
+        />
+      )}
+
       {/* Live Global Weather, 3D Cloud Forms & Precipitation Navigation Panel */}
       {weatherPanelOpen && (
         <WeatherPanel
           weather={snap.weather}
           globeMode={snap.globeMode}
           navRigVisible={snap.layers.navRig && navRigOpen}
-          flightHudOpen={flightHudOpen}
+          flightHudOpen={flightHudOpen || yachtHudOpen}
           onClose={() => {
             engineRef.current?.setLayer('weatherClouds', false);
             setWeatherPanelOpen(false);
@@ -478,7 +714,13 @@ export default function App() {
 
       {/* Selected Earthquake or Volcano Detail Card */}
       {(() => {
-        if (!snap.layers.disasters || !snap.disasters.selectedId || flightHudOpen || weatherPanelOpen) {
+        if (
+          !snap.layers.disasters ||
+          !snap.disasters.selectedId ||
+          flightHudOpen ||
+          yachtHudOpen ||
+          weatherPanelOpen
+        ) {
           return null;
         }
         const selectedDisaster =
@@ -499,7 +741,7 @@ export default function App() {
       })()}
 
       {/* Detailed LiDAR Bare-Earth Scenery & Findings Overlay */}
-      {snap.mode === 'lidarXray' && lidarCardOpen && !flightHudOpen && !weatherPanelOpen && (
+      {snap.mode === 'lidarXray' && lidarCardOpen && !flightHudOpen && !yachtHudOpen && !weatherPanelOpen && (
         <LidarSiteOverlay
           obsLat={snap.obsLat}
           obsLon={snap.obsLon}
@@ -513,7 +755,7 @@ export default function App() {
       )}
 
       {/* CERN Large Hadron Collider Magnetic Ring Mode Switcher */}
-      {snap.cernActive && snap.mode !== 'lidarXray' && !flightHudOpen && !weatherPanelOpen && (
+      {snap.cernActive && snap.mode !== 'lidarXray' && !flightHudOpen && !yachtHudOpen && !weatherPanelOpen && (
         <CernLhcCard
           cernMode={snap.cernMode}
           magneticFlowMode={snap.magneticFlowMode}
@@ -535,7 +777,9 @@ export default function App() {
         minimized={navRigMinimized}
         sunBarVisible={sunBarVisible}
         flightHudOpen={flightHudOpen}
+        yachtHudOpen={yachtHudOpen}
         weatherPanelOpen={weatherPanelOpen}
+        wasdTarget={snap.wasdTarget}
         exaggeration={snap.exaggeration}
         agl={snap.agl}
         flipped={snap.flipped}
@@ -554,6 +798,7 @@ export default function App() {
         magLineWidth={snap.magLineWidth}
         auroraIntensity={snap.auroraIntensity}
         cernActive={snap.cernActive}
+        wireframeColor={snap.wireframeColor}
         layers={snap.layers}
         onHidePanel={() => setNavRigOpen(false)}
         onShowPanel={() => {
@@ -563,7 +808,10 @@ export default function App() {
         onToggleMinimize={() => setNavRigMinimized((p) => !p)}
         onToggleSunBar={toggleSunBar}
         onToggleFlightHud={toggleFlightHud}
+        onToggleYachtHud={toggleYachtHud}
         onToggleWeatherPanel={toggleWeatherPanel}
+        onSetWasdTarget={(t) => engineRef.current?.setWasdTarget(t)}
+        onNudgeWasd={(code, fast) => engineRef.current?.nudgeWasd(code, fast)}
         onSetExaggeration={(v) => engineRef.current?.setExaggeration(v)}
         onSetAgl={(v) => engineRef.current?.setAgl(v)}
         onSetDiskFlipDeg={(deg) => engineRef.current?.setDiskFlipDeg(deg)}
@@ -580,6 +828,7 @@ export default function App() {
           if (m === 'weather') {
             setWeatherPanelOpen(true);
             setFlightHudOpen(false);
+            setYachtHudOpen(false);
           }
           engineRef.current?.setMode(m);
         }}
@@ -591,10 +840,12 @@ export default function App() {
         onSetMagLineWidth={(w) => engineRef.current?.setMagLineWidth(w)}
         onSetAuroraIntensity={(v) => engineRef.current?.setAuroraIntensity(v)}
         onSetCernActive={(en) => engineRef.current?.setCernActive(en)}
+        onSetWireframeColor={(hex) => engineRef.current?.setWireframeColor(hex)}
         onSetLayer={(k: keyof LayerToggles, val) => {
           engineRef.current?.setLayer(k, val);
           if (k === 'navRig') setNavRigOpen(Boolean(val));
           if (k === 'flightRoutes') setFlightHudOpen(Boolean(val));
+          if (k === 'yachtRoutes') setYachtHudOpen(Boolean(val));
           if (k === 'weatherClouds') {
             if (val) {
               setWeatherPanelOpen(true);
@@ -616,8 +867,11 @@ export default function App() {
         onHide={() => setSunBarVisible(false)}
         onStartRide={(m) => engineRef.current?.startRide(m)}
         onStopRide={() => engineRef.current?.stopRide()}
+        onToggleSunMoon={(en) => engineRef.current?.setLayer('sunMoon', en)}
         onToggleSecondSun={(en) => engineRef.current?.setLayer('secondSunCusp', en)}
         onChangeSpeed={(v) => engineRef.current?.setSpeed(v)}
+        onSetTimeWarpSpeed={(mag, dir) => engineRef.current?.setTimeWarpSpeed(mag, dir)}
+        onSetTimePlayback={(action) => engineRef.current?.setTimePlayback(action)}
         onJumpHours={(h) => engineRef.current?.jumpHours(h)}
         onJumpYears={(y) => engineRef.current?.jumpYears(y)}
         onSetYearDate={(iso) => engineRef.current?.setSimYearDate(iso)}
@@ -641,8 +895,10 @@ export default function App() {
         menu={contextMenu}
         snap={snap}
         drawerOpen={drawerOpen}
+        mainBarVisible={mainBarVisible}
         sunBarVisible={sunBarVisible}
         flightHudOpen={flightHudOpen}
+        yachtHudOpen={yachtHudOpen}
         weatherPanelOpen={weatherPanelOpen}
         onClose={closeMenu}
         onMoveLighthouse={(u, v) => engineRef.current?.setObserverFromUV(u, v)}
@@ -658,17 +914,28 @@ export default function App() {
           if (m === 'weather') {
             setWeatherPanelOpen(true);
             setFlightHudOpen(false);
+            setYachtHudOpen(false);
           }
           engineRef.current?.setMode(m);
         }}
         onSetExaggeration={(v) => engineRef.current?.setExaggeration(v)}
+        onSetWireframeColor={(hex) => engineRef.current?.setWireframeColor(hex)}
         onSetMagnetismEnabled={(en) => engineRef.current?.setMagnetismEnabled(en)}
+        onSetMagneticPreset={(p) => engineRef.current?.setMagneticPreset(p)}
+        onSetMagneticFlowMode={(fm) => engineRef.current?.setMagneticFlowMode(fm)}
+        onReversePolarity={() => engineRef.current?.reversePolarity()}
         onSetMagDotScale={(s) => engineRef.current?.setMagDotScale(s)}
         onSetMagLineWidth={(w) => engineRef.current?.setMagLineWidth(w)}
+        onSetAuroraIntensity={(v) => engineRef.current?.setAuroraIntensity(v)}
+        onSetCernActive={(en) => engineRef.current?.setCernActive(en)}
+        onSetCernMode={(m) => engineRef.current?.setCernMode(m)}
+        onSetHistoryMap={(id) => engineRef.current?.setHistoryMap(id)}
+        onSetHistoryMapOpacity={(op) => engineRef.current?.setHistoryMapOpacity(op)}
         onSetLayer={(k, val) => {
           engineRef.current?.setLayer(k, val);
           if (k === 'navRig') setNavRigOpen(Boolean(val));
           if (k === 'flightRoutes') setFlightHudOpen(Boolean(val));
+          if (k === 'yachtRoutes') setYachtHudOpen(Boolean(val));
           if (k === 'weatherClouds') {
             if (val) {
               setWeatherPanelOpen(true);
@@ -681,16 +948,59 @@ export default function App() {
         onZoomStep={(f) => engineRef.current?.zoomByFactor(f)}
         onRotateStep={(deg) => engineRef.current?.rotateByDeg(deg)}
         onCameraPresetView={(v) => engineRef.current?.setCameraPresetView(v)}
+        onToggleEyeView={() => engineRef.current?.toggleEyeView()}
+        onSelectEyeAltitudePreset={(p) => {
+          if (p === 'localDetail') collapseSecondaryPanelsOnMobile();
+          engineRef.current?.setEyeAltitudePreset(p);
+        }}
+        onSetWasdTarget={(t) => engineRef.current?.setWasdTarget(t)}
+        onSetAgl={(v) => engineRef.current?.setAgl(v)}
+        onSetFlipAxis={(ax) => engineRef.current?.setFlipAxis(ax)}
         onStartCelestialMotion={(k) => engineRef.current?.startCelestialMotion(k)}
+        onSetTimePlayback={(action) => engineRef.current?.setTimePlayback(action)}
+        onSetTimeWarpSpeed={(mag) => engineRef.current?.setTimeWarpSpeed(mag)}
         onJumpYears={(y) => engineRef.current?.jumpYears(y)}
         onNow={() => engineRef.current?.setNow()}
         onToggleFlip={() => engineRef.current?.toggleFlip()}
         onToggleGlobe={() => engineRef.current?.toggleGlobe()}
+        onToggleMainBar={toggleMainBar}
         onToggleDrawer={toggleDrawer}
         onToggleSunBar={toggleSunBar}
         onToggleFlightHud={toggleFlightHud}
+        onToggleCockpitView={() => {
+          const next = !snap.flight.cockpitView;
+          if (next) {
+            engineRef.current?.setLayer('flightRoutes', true);
+            engineRef.current?.setFlightPlaying(true);
+            setFlightHudOpen(true);
+            setYachtHudOpen(false);
+          }
+          engineRef.current?.toggleFlightCockpitView(next);
+        }}
+        onToggleYachtHud={toggleYachtHud}
+        onToggleBowView={() => {
+          const next = !snap.yacht.bowView;
+          if (next) {
+            engineRef.current?.setLayer('yachtRoutes', true);
+            engineRef.current?.setYachtPlaying(true);
+            setYachtHudOpen(true);
+            setFlightHudOpen(false);
+          }
+          engineRef.current?.toggleYachtBowView(next);
+        }}
         onToggleWeatherPanel={toggleWeatherPanel}
         onFocusRingOfFire={() => engineRef.current?.focusRingOfFire()}
+      />
+
+      {/* Mobile Floating Thumb D-Pad for Lighthouse NPC & Map Pan */}
+      <MobileThumbPad
+        open={mobilePadOpen}
+        wasdTarget={snap.wasdTarget}
+        onClose={() => setMobilePadOpen(false)}
+        onSetWasdTarget={(t) => engineRef.current?.setWasdTarget(t)}
+        onVirtualKey={(code, down) => engineRef.current?.setVirtualKey(code, down)}
+        onNudgeWasd={(code, fast) => engineRef.current?.nudgeWasd(code, fast)}
+        onResetTop={() => engineRef.current?.setCameraPresetView('top')}
       />
 
       {/* Mobile Bottom Dock & Fullscreen Recall Pill */}
@@ -700,14 +1010,35 @@ export default function App() {
         mainBarVisible={mainBarVisible}
         navRigOpen={snap.layers.navRig && navRigOpen}
         sunBarVisible={sunBarVisible}
+        mobilePadOpen={mobilePadOpen}
         onToggleDrawer={toggleDrawer}
         onToggleMainBar={toggleMainBar}
         onToggleNavRig={toggleNavRig}
         onToggleSunBar={toggleSunBar}
+        onToggleMobilePad={toggleMobilePad}
         onOpenImpressum={() => setImpressumOpen(true)}
         onZenMode={enterZenMode}
         onRestoreMobileBar={() => setMobileBarVisible(true)}
       />
+
+      {/* Detailed Local Ground Explorer HUD (18×18 km HD Terrain, Rivers, Peaks & Offline Packs) */}
+      <LocalGroundHud
+        local={snap.localGround}
+        onExit={() => engineRef.current?.exitLocalGroundExplorer()}
+        onUseMyGps={handleUseMyGps}
+        gpsBusy={gpsBusy}
+        gpsError={gpsError}
+        onSaveOffline={() => engineRef.current?.saveCurrentLocalAreaOffline()}
+        onLoadSavedArea={(lat, lon, label) =>
+          engineRef.current?.loadSavedLocalArea(lat, lon, label)
+        }
+        onDeleteSavedArea={(key) => void engineRef.current?.deleteSavedLocalArea(key)}
+        onFocusFeature={(lat, lon) => engineRef.current?.focusLocalFeature(lat, lon)}
+        onUpdateOptions={(opts) => engineRef.current?.setLocalGroundOptions(opts)}
+      />
+
+      {/* Offline Connectivity Banner */}
+      <OfflineIndicator />
 
       {/* Impressum, Data Sources & Credentials Modal */}
       <ImpressumModal open={impressumOpen} onClose={() => setImpressumOpen(false)} />

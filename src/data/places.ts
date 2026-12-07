@@ -168,7 +168,7 @@ export function buildAllPlaces(): PlaceEntry[] {
         lon,
         lat,
         realAlt: null,
-        labelText: `● ${name}`,
+        labelText: `✈ ${name}`,
       });
     }
   }
@@ -243,6 +243,12 @@ export function buildAllPlaces(): PlaceEntry[] {
 
 export const PRESETS: PresetDefinition[] = [
   // Curated Scenery & Topography Views
+  {
+    id: 'localGroundHd',
+    label: 'Ground Detail HD (~28 m Offline)',
+    subtitle: 'Local mountains, hills, rivers & GPS · works offline',
+    group: 'scenic',
+  },
   {
     id: 'himalaya',
     label: 'Himalaya & Tibetan Roof',

@@ -20,12 +20,22 @@ interface BuiltRouteData {
   line: THREE.Line;
   chordLine: THREE.Line | null;
   planeGroup: THREE.Group;
-  stopBeacons: THREE.Mesh[];
+  stopBeacons: THREE.Group[];
+}
+
+export interface FlightStopAnchor {
+  key: string;
+  iata: string;
+  city: string;
+  lat: number;
+  lon: number;
+  pos: THREE.Vector3;
 }
 
 export interface FlightSystem {
   group: THREE.Group;
   getStateSnapshot: (sampleGroundM: (lon: number, lat: number) => number) => FlightSnapshot;
+  getActiveStopAnchors: () => FlightStopAnchor[];
   selectRoute: (routeId: string) => void;
   setPlaying: (playing: boolean) => void;
   setSpeedMult: (speedMult: number) => void;
@@ -201,6 +211,40 @@ function createJetMesh(colorHex: string, isPrimary: boolean): THREE.Group {
   return g;
 }
 
+function createAirportMarker(
+  runwayGeo: THREE.BufferGeometry,
+  crossGeo: THREE.BufferGeometry,
+  towerGeo: THREE.BufferGeometry,
+  beaconGeo: THREE.BufferGeometry,
+  colorHex: string
+): THREE.Group {
+  const g = new THREE.Group();
+  const padMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+  const stripeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(colorHex) });
+  const towerMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+
+  // Main tarmac strip + crossed taxiway
+  const rwy = new THREE.Mesh(runwayGeo, padMat);
+  rwy.position.y = 0.14;
+  g.add(rwy);
+
+  const stripe = new THREE.Mesh(crossGeo, stripeMat);
+  stripe.position.y = 0.24;
+  stripe.rotation.y = Math.PI * 0.34;
+  g.add(stripe);
+
+  // Slender control tower spire + glowing beacon tip (no bulky sphere!)
+  const tower = new THREE.Mesh(towerGeo, towerMat);
+  tower.position.set(1.3, 1.35, -0.7);
+  g.add(tower);
+
+  const cab = new THREE.Mesh(beaconGeo, stripeMat);
+  cab.position.set(1.3, 2.7, -0.7);
+  g.add(cab);
+
+  return g;
+}
+
 export function createFlightSystem(initialSampleGroundM: (lon: number, lat: number) => number): FlightSystem {
   const group = new THREE.Group();
   const routes: BuiltRouteData[] = [];
@@ -213,7 +257,13 @@ export function createFlightSystem(initialSampleGroundM: (lon: number, lat: numb
   let exaggeratedAlt = true;
   let visible = true;
 
-  const stopGeo = new THREE.SphereGeometry(2.8, 12, 10);
+  // Crisp low-profile airport marker shared geometries (replaces bulky spheres)
+  const runwayGeo = new THREE.BoxGeometry(1.1, 0.28, 4.4);
+  const crossGeo = new THREE.BoxGeometry(0.7, 0.22, 3.2);
+  const towerGeo = new THREE.CylinderGeometry(0.22, 0.38, 2.6, 6);
+  const beaconGeo = new THREE.CylinderGeometry(0.55, 0.36, 0.55, 6);
+  const _upRef = new THREE.Vector3(0, 1, 0);
+  const _tmpNormal = new THREE.Vector3();
 
   for (let rIdx = 0; rIdx < COMMERCIAL_FLIGHTS.length; rIdx++) {
     const route = COMMERCIAL_FLIGHTS[rIdx];
@@ -271,12 +321,9 @@ export function createFlightSystem(initialSampleGroundM: (lon: number, lat: numb
     chordLine.frustumCulled = false;
     group.add(chordLine);
 
-    const stopBeacons: THREE.Mesh[] = [];
+    const stopBeacons: THREE.Group[] = [];
     for (let s = 0; s < route.stops.length; s++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(route.color),
-      });
-      const m = new THREE.Mesh(stopGeo, mat);
+      const m = createAirportMarker(runwayGeo, crossGeo, towerGeo, beaconGeo, route.color);
       group.add(m);
       stopBeacons.push(m);
     }
@@ -317,7 +364,7 @@ export function createFlightSystem(initialSampleGroundM: (lon: number, lat: numb
 
     // Decouple aircraft visual altitude from 500x mountain exaggeration so planes never shoot 290 units (~5800 km) straight up.
     if (!exag) {
-      const trueTropoUnits = (route.cruiseAltM / 1000) * 1.15; // ~13–14 units above sea level (~11–12 km scale)
+      const trueTropoUnits = (route.cruiseAltM / 1000) * 1.15;
       const hUnits = Math.max(gUnits + 1.8, 1.4 + trueTropoUnits * env + gUnits * 0.25 * (1 - env));
       return {
         hUnits,
@@ -416,9 +463,12 @@ export function createFlightSystem(initialSampleGroundM: (lon: number, lat: numb
         const rawG = sampleGroundM(stop.lon, stop.lat);
         const gM = Number.isFinite(rawG) ? Math.max(0, rawG) : 0;
         const sDisk = ((90 - stop.lat) / 180) * 1000;
-        morphPos(sDisk, stop.lon, gM * uHS + 1.8, gK, gY, tmpPosA);
-        b.stopBeacons[s].position.copy(tmpPosA);
-        b.stopBeacons[s].scale.setScalar(isAct ? 1.35 : 0.72);
+        morphPos(sDisk, stop.lon, gM * uHS + 0.55, gK, gY, tmpPosA);
+        morphNormal(sDisk, stop.lon, gK, _tmpNormal);
+        const beacon = b.stopBeacons[s];
+        beacon.position.copy(tmpPosA);
+        beacon.quaternion.setFromUnitVectors(_upRef, _tmpNormal);
+        beacon.scale.setScalar(isAct ? 1.45 : 0.85);
       }
 
       if (b.chordLine) {
@@ -451,7 +501,6 @@ export function createFlightSystem(initialSampleGroundM: (lon: number, lat: numb
         }
       }
 
-      // Highlight primary active airliner size
       b.planeGroup.scale.setScalar(isAct ? 1.65 : 0.95);
     }
   };
@@ -500,7 +549,6 @@ export function createFlightSystem(initialSampleGroundM: (lon: number, lat: numb
     }
   };
 
-  // Initial placement
   updateArcGeometries(initialSampleGroundM, 500 / 20015, 0, 0, 0);
 
   return {
@@ -533,6 +581,17 @@ export function createFlightSystem(initialSampleGroundM: (lon: number, lat: numb
         totalKm: Math.round(b.totalKm),
         flownKm: Math.round(progress * b.totalKm),
       };
+    },
+    getActiveStopAnchors: () => {
+      const b = routes.find((r) => r.route.id === activeRouteId) ?? routes[0];
+      return b.route.stops.map((st, idx) => ({
+        key: `${b.route.id}:${st.iata}`,
+        iata: st.iata,
+        city: st.city,
+        lat: st.lat,
+        lon: st.lon,
+        pos: b.stopBeacons[idx].position,
+      }));
     },
     selectRoute: (id) => {
       if (COMMERCIAL_FLIGHTS.some((f) => f.id === id)) {
@@ -574,7 +633,10 @@ export function createFlightSystem(initialSampleGroundM: (lon: number, lat: numb
       group.visible = v;
     },
     dispose: () => {
-      stopGeo.dispose();
+      runwayGeo.dispose();
+      crossGeo.dispose();
+      towerGeo.dispose();
+      beaconGeo.dispose();
       for (const b of routes) {
         b.line.geometry.dispose();
         (b.line.material as THREE.Material).dispose();
@@ -582,8 +644,12 @@ export function createFlightSystem(initialSampleGroundM: (lon: number, lat: numb
           b.chordLine.geometry.dispose();
           (b.chordLine.material as THREE.Material).dispose();
         }
-        for (const m of b.stopBeacons) {
-          (m.material as THREE.Material).dispose();
+        for (const grp of b.stopBeacons) {
+          grp.traverse((obj) => {
+            if (obj instanceof THREE.Mesh) {
+              (obj.material as THREE.Material).dispose();
+            }
+          });
         }
         b.planeGroup.traverse((obj) => {
           if (obj instanceof THREE.Mesh) {

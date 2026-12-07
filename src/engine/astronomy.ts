@@ -179,3 +179,91 @@ export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: numb
     Math.cos(lat1 * RAD_DEG) * Math.cos(lat2 * RAD_DEG) * Math.sin(dLon / 2) ** 2;
   return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(a)));
 }
+
+export const DEFAULT_WIREFRAME_COLOR = '#ffffff';
+
+export const WIREFRAME_COLOR_SWATCHES: ReadonlyArray<{ hex: string; label: string }> = [
+  { hex: '#ffffff', label: 'White' },
+  { hex: '#d99b43', label: 'Gold' },
+  { hex: '#38bdf8', label: 'Cyan' },
+  { hex: '#34d399', label: 'Emerald' },
+];
+
+export const MIN_WARP_SPS = 3600; // 1 hour / sec
+export const MAX_WARP_SPS = 31557600000; // 1,000 years / sec (365.25d * 86400s * 1000)
+const WARP_LOG_SPAN = Math.log(MAX_WARP_SPS / MIN_WARP_SPS);
+
+export function warpSpeedFromRatio(ratio01: number): number {
+  const t = Math.max(0, Math.min(1, ratio01));
+  return Math.round(MIN_WARP_SPS * Math.exp(t * WARP_LOG_SPAN));
+}
+
+export function ratioFromWarpSpeed(speedMag: number): number {
+  const clamped = Math.max(MIN_WARP_SPS, Math.min(MAX_WARP_SPS, Math.abs(speedMag) || MIN_WARP_SPS));
+  return Math.log(clamped / MIN_WARP_SPS) / WARP_LOG_SPAN;
+}
+
+export function formatTimeSpeedLabel(sps: number, dir: 1 | -1 = 1, anaMode = false): string {
+  if (anaMode) return dir < 0 ? '◀ −1d/step (Ana)' : '▶ +1d/step (Ana)';
+  if (sps === 0) return 'Paused';
+  const abs = Math.abs(sps);
+  const arrow = dir < 0 ? '◀ −' : '▶ ';
+  if (abs < 60) return `${arrow}${Math.round(abs)}×`;
+  if (abs < 3600) return `${arrow}${(abs / 60).toFixed(abs < 600 ? 1 : 0)}m/s`;
+  if (abs < 86400) {
+    const h = abs / 3600;
+    return `${arrow}${h >= 10 ? Math.round(h) : h.toFixed(1)}h/s`;
+  }
+  if (abs < 2592000) {
+    const d = abs / 86400;
+    return `${arrow}${d >= 10 ? Math.round(d) : d.toFixed(1)}d/s`;
+  }
+  if (abs < 31557600) {
+    const mo = abs / 2592000;
+    return `${arrow}${mo >= 10 ? Math.round(mo) : mo.toFixed(1)}mo/s`;
+  }
+  const y = abs / 31557600;
+  return `${arrow}${y >= 10 ? Math.round(y).toLocaleString('en-US') : y.toFixed(1)}y/s`;
+}
+
+export function utcYearStartMs(year: number): number {
+  const d = new Date(0);
+  d.setUTCFullYear(year, 0, 1);
+  d.setUTCHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+export function formatSimUtc(ms: number): {
+  year: number;
+  dateDisplay: string;
+  timeDisplay: string;
+  inputDateValue: string;
+  fullUtc: string;
+} {
+  const safeMs = Math.max(-7.5e15, Math.min(7.5e15, Number.isFinite(ms) ? ms : Date.now()));
+  const dt = new Date(safeMs);
+  const year = dt.getUTCFullYear();
+  const mo = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dy = String(dt.getUTCDate()).padStart(2, '0');
+  const hh = String(dt.getUTCHours()).padStart(2, '0');
+  const mm = String(dt.getUTCMinutes()).padStart(2, '0');
+  const absYr = Math.abs(year);
+  const yearLabel =
+    year < 0
+      ? `${absYr.toLocaleString('en-US')} BCE`
+      : year >= 10000
+        ? `${year.toLocaleString('en-US')}`
+        : String(year).padStart(4, '0');
+  const dateDisplay = `${yearLabel}-${mo}-${dy}`;
+  const timeDisplay = `${hh}:${mm} UTC`;
+  const clampedInputYear = Math.max(1800, Math.min(2200, year));
+  const inputDateValue = `${String(clampedInputYear).padStart(4, '0')}-${mo}-${dy}`;
+  return {
+    year,
+    dateDisplay,
+    timeDisplay,
+    inputDateValue,
+    fullUtc: `${dateDisplay} ${timeDisplay}`,
+  };
+}
+

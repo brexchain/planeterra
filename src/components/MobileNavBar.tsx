@@ -3,6 +3,7 @@ import {
   Compass,
   Eye,
   EyeOff,
+  Gamepad2,
   Info,
   Maximize2,
   SlidersHorizontal,
@@ -16,10 +17,12 @@ interface MobileNavBarProps {
   mainBarVisible: boolean;
   navRigOpen: boolean;
   sunBarVisible: boolean;
+  mobilePadOpen: boolean;
   onToggleDrawer: () => void;
   onToggleMainBar: () => void;
   onToggleNavRig: () => void;
   onToggleSunBar: () => void;
+  onToggleMobilePad: () => void;
   onOpenImpressum: () => void;
   onZenMode: () => void;
   onRestoreMobileBar: () => void;
@@ -31,10 +34,12 @@ export const MobileNavBar: React.FC<MobileNavBarProps> = ({
   mainBarVisible,
   navRigOpen,
   sunBarVisible,
+  mobilePadOpen,
   onToggleDrawer,
   onToggleMainBar,
   onToggleNavRig,
   onToggleSunBar,
+  onToggleMobilePad,
   onOpenImpressum,
   onZenMode,
   onRestoreMobileBar,
@@ -81,6 +86,14 @@ export const MobileNavBar: React.FC<MobileNavBarProps> = ({
       accent: 'text-emerald-300',
     },
     {
+      id: 'pad',
+      label: 'NPC/Pad',
+      icon: Gamepad2,
+      active: mobilePadOpen,
+      onClick: onToggleMobilePad,
+      accent: 'text-amber-300',
+    },
+    {
       id: 'nav',
       label: 'Nav',
       icon: Compass,
@@ -98,7 +111,7 @@ export const MobileNavBar: React.FC<MobileNavBarProps> = ({
     },
     {
       id: 'info',
-      label: 'Credits',
+      label: 'Info',
       icon: Info,
       active: false,
       onClick: onOpenImpressum,
@@ -123,9 +136,9 @@ export const MobileNavBar: React.FC<MobileNavBarProps> = ({
         e.stopPropagation();
         swipeProps.onPointerDown(e);
       }}
-      className="md:hidden fixed bottom-2.5 left-1/2 -translate-x-1/2 z-30 w-[min(430px,calc(100vw-16px))] bg-[#0a1120]/88 backdrop-blur-md border border-slate-400/25 rounded-2xl px-1.5 py-1.5 shadow-2xl pointer-events-auto touch-pan-y"
+      className="md:hidden fixed bottom-2.5 left-1/2 -translate-x-1/2 z-30 w-[min(450px,calc(100vw-14px))] bg-[#0a1120]/88 backdrop-blur-md border border-slate-400/25 rounded-2xl px-1.5 py-1.5 shadow-2xl pointer-events-auto touch-pan-y"
     >
-      <div className="grid grid-cols-6 gap-1">
+      <div className="grid grid-cols-7 gap-1">
         {items.map((item) => {
           const Icon = item.icon;
           return (
@@ -133,7 +146,7 @@ export const MobileNavBar: React.FC<MobileNavBarProps> = ({
               key={item.id}
               type="button"
               onClick={item.onClick}
-              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl border text-[10px] font-medium transition-colors cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 px-0.5 rounded-xl border text-[9.5px] font-medium transition-colors cursor-pointer ${
                 item.active
                   ? 'bg-sky-600/35 border-sky-400/70 text-white'
                   : 'bg-slate-900/50 border-transparent text-slate-300 active:bg-slate-800'

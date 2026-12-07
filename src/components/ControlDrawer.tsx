@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  Anchor,
   ChevronDown,
   ChevronRight,
   Cloud,
@@ -10,15 +11,18 @@ import {
   Flame,
   Globe2,
   Info,
+  LocateFixed,
   Magnet,
   MapPin,
   Moon,
+  Mountain,
   Plane,
   RefreshCw,
   ScrollText,
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Trophy,
   Waves,
   X,
 } from 'lucide-react';
@@ -26,6 +30,9 @@ import { useSwipeAway } from '../hooks/useSwipeAway';
 import { ECLIPSES } from '../data/eclipses';
 import { LIDAR_ARCHAEOLOGY_SITES } from '../data/lidarSites';
 import { CITIES_BY_CONTINENT, PEAKS, PRESETS, TRENCHES } from '../data/places';
+import { WORLD_RECORDS, WorldRecordCategory } from '../data/worldRecords';
+import { WORLD_RECORD_YACHTS } from '../data/yachts';
+import { WIREFRAME_COLOR_SWATCHES } from '../engine/astronomy';
 import { HISTORICAL_MAPS } from '../engine/historicalMaps';
 import {
   CernMagneticMode,
@@ -38,15 +45,20 @@ import {
   TerrainMode,
 } from '../types/earth';
 import { NasaLidarScanCard } from './NasaLidarScanCard';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ControlDrawerProps {
   open: boolean;
   onToggleOpen: () => void;
   snap: EngineSnapshot;
   flightHudOpen: boolean;
+  yachtHudOpen: boolean;
   weatherPanelOpen: boolean;
   onToggleFlightHud: () => void;
+  onToggleYachtHud: () => void;
   onToggleWeatherPanel: () => void;
+  onLaunchYachtRecord: (routeId: string, bowView?: boolean) => void;
+  onLaunchFlightRecord: (routeId: string, cockpitView?: boolean) => void;
   onSelectPlace: (placeId: string) => void;
   onApplyPreset: (presetId: string) => void;
   onSelectEclipse: (eclipse: EclipseEntry) => void;
@@ -67,6 +79,7 @@ interface ControlDrawerProps {
   onSetBandStep: (v: number) => void;
   onSetAgl: (v: number) => void;
   onSetMeshDetail: (detail: number) => void;
+  onSetWireframeColor: (hex: string) => void;
   onSetLayer: <K extends keyof LayerToggles>(key: K, val: LayerToggles[K]) => void;
   onToggleFlip: () => void;
   onToggleGlobe: () => void;
@@ -79,6 +92,8 @@ interface ControlDrawerProps {
   onSetDisasterFilters: (opts: { ringOfFire?: boolean; earthquakes?: boolean; volcanoes?: boolean }) => void;
   onSelectDisaster: (id: string) => void;
   onFocusRingOfFire: () => void;
+  onUseMyGps?: () => void;
+  gpsBusy?: boolean;
 }
 
 export const ControlDrawer: React.FC<ControlDrawerProps> = ({
@@ -86,9 +101,13 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   onToggleOpen,
   snap,
   flightHudOpen,
+  yachtHudOpen,
   weatherPanelOpen,
   onToggleFlightHud,
+  onToggleYachtHud,
   onToggleWeatherPanel,
+  onLaunchYachtRecord,
+  onLaunchFlightRecord,
   onSelectPlace,
   onApplyPreset,
   onSelectEclipse,
@@ -109,6 +128,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   onSetBandStep,
   onSetAgl,
   onSetMeshDetail,
+  onSetWireframeColor,
   onSetLayer,
   onToggleFlip,
   onToggleGlobe,
@@ -121,12 +141,17 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   onSetDisasterFilters,
   onSelectDisaster,
   onFocusRingOfFire,
+  onUseMyGps,
+  gpsBusy = false,
 }) => {
-  const [activeTab, setActiveTab] = useState<'explore' | 'disasters' | 'history' | 'eclipses' | 'lunar'>('explore');
+  const [activeTab, setActiveTab] = useState<
+    'explore' | 'presets' | 'records' | 'disasters' | 'history' | 'eclipses' | 'lunar'
+  >('explore');
   const [presetTab, setPresetTab] = useState<'scenic' | 'antarctica' | 'phenomena' | 'eclipse'>('scenic');
-  const [presetsOpen, setPresetsOpen] = useState(true);
+  const [recordFilter, setRecordFilter] = useState<'all' | WorldRecordCategory>('all');
   const [eclipseKindFilter, setEclipseKindFilter] = useState<'all' | 'solar' | 'lunar'>('all');
   const [disasterListFilter, setDisasterListFilter] = useState<'all' | 'earthquake' | 'volcano' | 'ringOfFire'>('all');
+  const [wirePaletteOpen, setWirePaletteOpen] = useState(false);
 
   const blurOnDone = (e: React.SyntheticEvent<HTMLElement>) => {
     (e.currentTarget as HTMLElement).blur();
@@ -138,6 +163,22 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
     threshold: 56,
     disabled: !open,
   });
+
+  // All hooks must run unconditionally BEFORE any early return to prevent React Error #310 when closing the drawer
+  const disasterItems = useMemo(() => {
+    const combined = [...snap.disasters.earthquakes, ...snap.disasters.volcanoes];
+    return combined.filter((ev) => {
+      if (disasterListFilter === 'earthquake') return ev.kind === 'earthquake';
+      if (disasterListFilter === 'volcano') return ev.kind === 'volcano';
+      if (disasterListFilter === 'ringOfFire') return ev.ringOfFire;
+      return true;
+    });
+  }, [snap.disasters.earthquakes, snap.disasters.volcanoes, disasterListFilter]);
+
+  const filteredRecords = useMemo(() => {
+    if (recordFilter === 'all') return WORLD_RECORDS;
+    return WORLD_RECORDS.filter((r) => r.category === recordFilter);
+  }, [recordFilter]);
 
   if (!open) {
     return (
@@ -196,16 +237,6 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   const inInvisibleZone = snap.sunMoonSepDeg < 14;
   const phaseAngleDeg = snap.lunarElongDeg;
 
-  const disasterItems = useMemo(() => {
-    const combined = [...snap.disasters.earthquakes, ...snap.disasters.volcanoes];
-    return combined.filter((ev) => {
-      if (disasterListFilter === 'earthquake') return ev.kind === 'earthquake';
-      if (disasterListFilter === 'volcano') return ev.kind === 'volcano';
-      if (disasterListFilter === 'ringOfFire') return ev.ringOfFire;
-      return true;
-    });
-  }, [snap.disasters.earthquakes, snap.disasters.volcanoes, disasterListFilter]);
-
   return (
     <aside
       style={swipeStyle}
@@ -254,15 +285,15 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
         </div>
       </div>
 
-      {/* Primary Menu Tabs: Explore | Disasters | History | Eclipses | Lunar */}
-      <div className="grid grid-cols-5 gap-0.5 p-1.5 border-b border-slate-400/15 bg-slate-900/50 shrink-0">
+      {/* Primary Menu Tabs: Row 1 Explore | Presets | Records | Quakes · Row 2 History | Eclipses | Lunar */}
+      <div className="grid grid-cols-4 gap-1 p-1.5 border-b border-slate-400/15 bg-slate-900/50 shrink-0">
         <button
           type="button"
           onClick={(e) => {
             setActiveTab('explore');
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'explore'
               ? 'bg-sky-600/85 text-white border border-sky-400/70'
               : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
@@ -274,13 +305,43 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
         <button
           type="button"
           onClick={(e) => {
+            setActiveTab('presets');
+            blurOnDone(e);
+          }}
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'presets'
+              ? 'bg-emerald-600/85 text-white border border-emerald-400/70'
+              : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
+          }`}
+        >
+          <Sparkles className="w-3 h-3 shrink-0" />
+          Presets
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            setActiveTab('records');
+            blurOnDone(e);
+          }}
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'records'
+              ? 'bg-teal-600/85 text-white border border-teal-400/70'
+              : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
+          }`}
+        >
+          <Trophy className="w-3 h-3 shrink-0" />
+          Records
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
             setActiveTab('disasters');
             if (!snap.layers.disasters) {
               onSetLayer('disasters', true);
             }
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'disasters'
               ? 'bg-orange-600/90 text-white border border-orange-400/80'
               : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
@@ -295,7 +356,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             setActiveTab('history');
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'history'
               ? 'bg-amber-600/90 text-white border border-amber-400/70'
               : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
@@ -310,7 +371,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             setActiveTab('eclipses');
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'eclipses'
               ? 'bg-amber-500 text-slate-950 border border-amber-300'
               : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
@@ -325,19 +386,265 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             setActiveTab('lunar');
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+          className={`col-span-2 inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'lunar'
               ? 'bg-indigo-500 text-white border border-indigo-300'
               : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
           }`}
         >
           <Moon className="w-3 h-3 shrink-0" />
-          Lunar
+          Lunar Cycle
         </button>
       </div>
 
       {/* Tab Body */}
-      {activeTab === 'disasters' ? (
+      {activeTab === 'presets' ? (
+        <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-3 text-xs">
+          <div className="p-2 rounded-lg bg-slate-900/80 border border-emerald-400/35 space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+              Presets &amp; Featured Views
+            </div>
+            <div className="text-[10.5px] text-slate-400">
+              Instant scenery, Antarctica elevation relief, magnetic optics, and solar/lunar eclipses.
+            </div>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1 bg-slate-900/80 p-1 rounded-lg border border-slate-700/60">
+            {(
+              [
+                ['scenic', 'Scenery'],
+                ['antarctica', 'Antarctica'],
+                ['phenomena', 'Optics/Mag'],
+                ['eclipse', 'Eclipses'],
+              ] as const
+            ).map(([id, lbl]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={(e) => {
+                  setPresetTab(id);
+                  blurOnDone(e);
+                }}
+                className={`py-1.5 px-1 rounded text-[10.5px] font-semibold transition-colors cursor-pointer truncate ${
+                  presetTab === id
+                    ? id === 'antarctica'
+                      ? 'bg-pink-500/85 text-white border border-pink-300/70'
+                      : id === 'eclipse'
+                        ? 'bg-amber-500/85 text-slate-950 border border-amber-300/70'
+                        : id === 'phenomena'
+                          ? 'bg-sky-600/90 text-white border border-sky-400/70'
+                          : 'bg-emerald-600/85 text-white border border-emerald-400/70'
+                    : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/70'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          {presetTab === 'antarctica' && (
+            <div className="px-2.5 py-1.5 rounded bg-pink-950/35 border border-pink-400/30 text-[10.5px] text-pink-100/90 leading-snug">
+              White-to-pink topographic relief showing Antarctic domes, ridges &amp; shelves as seen on the globe.
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-1.5">
+            {activePresetList.map((p) => {
+              const isSelected =
+                snap.activePresetLabel === p.label ||
+                (p.group === 'eclipse' && snap.activePresetLabel.includes(p.label.slice(0, 12)));
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  title={p.subtitle}
+                  onClick={(e) => {
+                    onApplyPreset(p.id);
+                    blurOnDone(e);
+                  }}
+                  className={`text-left px-2 py-2 rounded-md border transition-colors cursor-pointer ${
+                    isSelected
+                      ? p.group === 'antarctica'
+                        ? 'bg-pink-500/20 border-pink-400/80 text-pink-100'
+                        : p.group === 'phenomena'
+                          ? 'bg-sky-500/20 border-sky-400/70 text-sky-100'
+                          : 'bg-amber-500/20 border-amber-400/70 text-amber-100'
+                      : 'bg-slate-800/65 border-slate-600/40 text-slate-200 hover:border-slate-400'
+                  }`}
+                >
+                  <div className="font-medium text-[11px] leading-tight truncate">{p.label}</div>
+                  <div className="text-[10px] text-slate-400 truncate mt-0.5">{p.subtitle}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : activeTab === 'records' ? (
+        <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-3 text-xs">
+          {/* Yacht Bow Ride & World Records Header */}
+          <div className="p-2.5 rounded-lg bg-slate-900/85 border border-teal-400/40 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold text-teal-300 uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <Trophy className="w-3.5 h-3.5" />
+                  World Records &amp; Yacht Voyages
+                </div>
+                <div className="text-[10.5px] text-slate-300 mt-0.5 leading-snug">
+                  Sail iconic nonstop ocean yacht records from the bowsprit, or jump straight to global aviation &amp; elevation extremes.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleYachtHud();
+                  blurOnDone(e);
+                }}
+                className={`px-2 py-1 rounded border text-[10.5px] font-semibold shrink-0 cursor-pointer ${
+                  yachtHudOpen
+                    ? 'bg-teal-600 text-white border-teal-300'
+                    : 'bg-slate-800 text-teal-200 border-teal-400/50 hover:border-teal-300'
+                }`}
+              >
+                {yachtHudOpen ? 'Yacht HUD On' : 'Open Yachts'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-5 gap-1">
+              {(
+                [
+                  ['all', 'All'],
+                  ['sailing', 'Yachts'],
+                  ['aviation', 'Flights'],
+                  ['extremes', 'Extremes'],
+                  ['endurance', 'Ocean'],
+                ] as const
+              ).map(([cat, lbl]) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={(e) => {
+                    setRecordFilter(cat);
+                    blurOnDone(e);
+                  }}
+                  className={`py-1 px-1 rounded border text-[10px] font-semibold cursor-pointer ${
+                    recordFilter === cat
+                      ? 'bg-teal-600/85 border-teal-300 text-white'
+                      : 'bg-slate-800/70 border-slate-600/40 text-slate-300 hover:border-slate-400'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* All 7 World-Record Yacht Routes Quick Launch */}
+          {(recordFilter === 'all' || recordFilter === 'sailing') && (
+            <section className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-teal-300 uppercase tracking-wider inline-flex items-center gap-1.5">
+                <Anchor className="w-3.5 h-3.5" />
+                Ocean Yacht Record Routes ({WORLD_RECORD_YACHTS.length})
+              </div>
+              <div className="space-y-1.5">
+                {WORLD_RECORD_YACHTS.map((y) => {
+                  const active = snap.layers.yachtRoutes && snap.yacht.activeRouteId === y.id;
+                  return (
+                    <div
+                      key={y.id}
+                      className={`p-2 rounded-lg border transition-colors ${
+                        active
+                          ? 'bg-teal-500/18 border-teal-400 text-teal-50'
+                          : 'bg-slate-800/70 border-slate-600/40 text-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[11.5px] leading-snug">{y.name}</div>
+                          <div className="text-[10px] font-mono-tabular text-teal-300 mt-0.5">
+                            {y.yachtName} · {y.recordTime} ({y.avgKnots} kn)
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              onLaunchYachtRecord(y.id, false);
+                              blurOnDone(e);
+                            }}
+                            className="px-2 py-1 rounded bg-slate-900/90 border border-slate-600/60 text-[10px] text-slate-100 hover:border-teal-400 cursor-pointer"
+                          >
+                            Track
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              onLaunchYachtRecord(y.id, true);
+                              blurOnDone(e);
+                            }}
+                            className="px-2 py-1 rounded bg-teal-600/85 border border-teal-400 text-[10px] font-semibold text-white hover:bg-teal-500 cursor-pointer"
+                          >
+                            Bow View
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Highlighted Global Records List */}
+          <section className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-amber-300 uppercase tracking-wider">
+              Global Benchmarks ({filteredRecords.length})
+            </div>
+            <div className="space-y-1.5">
+              {filteredRecords.map((rec) => (
+                <div
+                  key={rec.id}
+                  className="p-2.5 rounded-lg bg-slate-800/70 border border-slate-600/40 space-y-1"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[11.5px] text-slate-100 leading-snug">
+                        {rec.title}
+                      </div>
+                      <div className="text-[10.5px] text-sky-300">{rec.holder}</div>
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 font-mono-tabular text-[10px] font-semibold shrink-0">
+                      {rec.metric}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[10px] text-slate-400 truncate">
+                      {rec.locationLabel} · {rec.year}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        if (rec.actionKind === 'yacht') {
+                          onLaunchYachtRecord(rec.actionId, rec.actionLabel.includes('Bow'));
+                        } else if (rec.actionKind === 'flight') {
+                          onLaunchFlightRecord(rec.actionId, rec.actionLabel.includes('Cockpit'));
+                        } else if (rec.actionKind === 'place') {
+                          onSelectPlace(rec.actionId);
+                        } else {
+                          onApplyPreset(rec.actionId);
+                        }
+                        blurOnDone(e);
+                      }}
+                      className="px-2 py-0.5 rounded bg-sky-600/75 hover:bg-sky-500 border border-sky-400 text-[10px] font-semibold text-white cursor-pointer shrink-0"
+                    >
+                      {rec.actionLabel}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      ) : activeTab === 'disasters' ? (
         <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-3 text-xs">
           {/* Header & Live USGS Status */}
           <div className="p-2.5 rounded-lg bg-slate-900/85 border border-orange-500/40 space-y-2">
@@ -1236,21 +1543,38 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                 {snap.eyeView ? 'Orbit' : 'Eye View'}
               </button>
             </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                onToggleFlightHud();
-                blurOnDone(e);
-              }}
-              className={`w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
-                flightHudOpen || snap.flight.cockpitView
-                  ? 'bg-sky-600/85 border-sky-400 text-white'
-                  : 'bg-slate-800/80 border-sky-500/45 text-sky-200 hover:border-sky-400'
-              }`}
-            >
-              <Plane className="w-3.5 h-3.5" />
-              {flightHudOpen ? 'Flight & Cockpit Panel Open' : '10 Commercial Flights & Cockpit View'}
-            </button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleFlightHud();
+                  blurOnDone(e);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
+                  flightHudOpen || snap.flight.cockpitView
+                    ? 'bg-sky-600/85 border-sky-400 text-white'
+                    : 'bg-slate-800/80 border-sky-500/45 text-sky-200 hover:border-sky-400'
+                }`}
+              >
+                <Plane className="w-3.5 h-3.5" />
+                {flightHudOpen ? 'Flights On' : 'Flights & Cockpit'}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleYachtHud();
+                  blurOnDone(e);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
+                  yachtHudOpen || snap.yacht.bowView
+                    ? 'bg-teal-600/85 border-teal-400 text-white'
+                    : 'bg-slate-800/80 border-teal-500/45 text-teal-200 hover:border-teal-400'
+                }`}
+              >
+                <Anchor className="w-3.5 h-3.5" />
+                {yachtHudOpen ? 'Yachts On' : 'Yachts & Bow'}
+              </button>
+            </div>
             <button
               type="button"
               onClick={(e) => {
@@ -1266,6 +1590,50 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
               <Cloud className="w-3.5 h-3.5" />
               {weatherPanelOpen ? 'Live Weather & Clouds Panel Open' : 'Live Weather & 3D Clouds Panel'}
             </button>
+
+            {/* Local Ground Detail HD (Mountains, Hills, Rivers & Offline Packs) */}
+            <div className="p-2 rounded-lg bg-emerald-950/35 border border-emerald-400/40 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-200">
+                  <Mountain className="w-3.5 h-3.5 text-emerald-300" />
+                  Ground Detail HD
+                </span>
+                <span className="text-[10px] font-mono-tabular text-emerald-300/90">
+                  ~28m · Rivers · Offline
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    onApplyPreset('localGroundHd');
+                    blurOnDone(e);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
+                    snap.localGround.active
+                      ? 'bg-emerald-600/90 border-emerald-300 text-white'
+                      : 'bg-slate-900/80 border-emerald-500/50 text-emerald-200 hover:border-emerald-300'
+                  }`}
+                >
+                  <Mountain className="w-3 h-3" />
+                  <span>{snap.localGround.active ? 'HD Active' : 'Open Area HD'}</span>
+                </button>
+                {onUseMyGps && (
+                  <button
+                    type="button"
+                    disabled={gpsBusy}
+                    onClick={(e) => {
+                      onUseMyGps();
+                      blurOnDone(e);
+                    }}
+                    className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-md border border-sky-400/55 bg-sky-600/80 hover:bg-sky-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    <LocateFixed className={`w-3 h-3 ${gpsBusy ? 'animate-spin' : ''}`} />
+                    <span>{gpsBusy ? 'Locating…' : 'My GPS HD'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
           </section>
 
           {/* Go To Cities, Archaeological Sites, Peaks & Trenches */}
@@ -1336,100 +1704,22 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             </select>
           </section>
 
-          {/* Presets with Dedicated Antarctica Tab */}
-          <section className="space-y-2">
+          {/* Presets promoted to dedicated top tab right next to Explore */}
+          <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-emerald-950/35 border border-emerald-400/30">
+            <span className="text-[11px] text-emerald-200 font-medium">
+              Scenery, Antarctica &amp; Optics Presets
+            </span>
             <button
               type="button"
               onClick={(e) => {
-                setPresetsOpen((v) => !v);
+                setActiveTab('presets');
                 blurOnDone(e);
               }}
-              className="w-full flex items-center justify-between py-1 text-[11px] font-semibold text-slate-300 hover:text-slate-100 cursor-pointer"
+              className="px-2 py-0.5 rounded bg-emerald-600/85 hover:bg-emerald-500 text-white text-[10.5px] font-semibold cursor-pointer"
             >
-              <span>Presets &amp; Views</span>
-              {presetsOpen ? (
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-              )}
+              Open Presets Tab
             </button>
-
-            {presetsOpen && (
-              <div className="space-y-2">
-                <div className="grid grid-cols-4 gap-1 bg-slate-900/80 p-1 rounded-lg border border-slate-700/60">
-                  {(
-                    [
-                      ['scenic', 'Scenery'],
-                      ['antarctica', 'Antarctica'],
-                      ['phenomena', 'Optics/Mag'],
-                      ['eclipse', 'Eclipses'],
-                    ] as const
-                  ).map(([id, lbl]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={(e) => {
-                        setPresetTab(id);
-                        blurOnDone(e);
-                      }}
-                      className={`py-1 px-1 rounded text-[10.5px] font-semibold transition-colors cursor-pointer truncate ${
-                        presetTab === id
-                          ? id === 'antarctica'
-                            ? 'bg-pink-500/85 text-white border border-pink-300/70'
-                            : id === 'eclipse'
-                              ? 'bg-amber-500/85 text-slate-950 border border-amber-300/70'
-                              : id === 'phenomena'
-                                ? 'bg-sky-600/90 text-white border border-sky-400/70'
-                                : 'bg-emerald-600/85 text-white border border-emerald-400/70'
-                          : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/70'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-
-                {presetTab === 'antarctica' && (
-                  <div className="px-2 py-1 rounded bg-pink-950/35 border border-pink-400/30 text-[10.5px] text-pink-100/90 leading-snug">
-                    White-to-pink topographic relief showing Antarctic domes, ridges &amp; shelves as seen on the globe.
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 gap-1.5">
-                  {activePresetList.map((p) => {
-                    const isSelected =
-                      snap.activePresetLabel === p.label ||
-                      (p.group === 'eclipse' && snap.activePresetLabel.includes(p.label.slice(0, 12)));
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        title={p.subtitle}
-                        onClick={(e) => {
-                          onApplyPreset(p.id);
-                          blurOnDone(e);
-                        }}
-                        className={`text-left px-2 py-1.5 rounded-md border transition-colors cursor-pointer ${
-                          isSelected
-                            ? p.group === 'antarctica'
-                              ? 'bg-pink-500/20 border-pink-400/80 text-pink-100'
-                              : p.group === 'phenomena'
-                                ? 'bg-sky-500/20 border-sky-400/70 text-sky-100'
-                                : 'bg-amber-500/20 border-amber-400/70 text-amber-100'
-                            : 'bg-slate-800/65 border-slate-600/40 text-slate-200 hover:border-slate-400'
-                        }`}
-                      >
-                        <div className="font-medium text-[11px] leading-tight truncate">{p.label}</div>
-                        <div className="text-[10px] text-slate-400 truncate mt-0.5">{p.subtitle}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* Presets end */}
+          </div>
 
           {/* Magnetism Controls */}
           <section className="space-y-2 pt-2 border-t border-slate-400/15">
@@ -1746,6 +2036,66 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                 </label>
               ))}
             </div>
+            <div className="mt-2 pt-2 border-t border-slate-700/50 space-y-1.5 text-[11px] text-slate-300">
+              <div className="flex items-center justify-between gap-2">
+                <span>Wireframe Color</span>
+                <button
+                  type="button"
+                  title="Choose wireframe color"
+                  aria-label="Toggle wireframe color palette"
+                  aria-expanded={wirePaletteOpen}
+                  onClick={(e) => {
+                    setWirePaletteOpen((prev) => !prev);
+                    blurOnDone(e);
+                  }}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/85 border border-slate-600/55 hover:border-sky-400 cursor-pointer"
+                >
+                  <span
+                    className="w-3 h-3 rounded-sm border border-slate-400/70 inline-block"
+                    style={{ backgroundColor: snap.wireframeColor }}
+                  />
+                  {wirePaletteOpen ? (
+                    <ChevronDown className="w-3 h-3 text-slate-300" />
+                  ) : (
+                    <ChevronRight className="w-3 h-3 text-slate-300" />
+                  )}
+                </button>
+              </div>
+              {wirePaletteOpen && (
+                <div className="grid grid-cols-5 gap-1 p-1.5 rounded-md bg-slate-900/90 border border-slate-600/50">
+                  {WIREFRAME_COLOR_SWATCHES.map((sw) => (
+                    <button
+                      key={sw.hex}
+                      type="button"
+                      title={sw.label}
+                      aria-label={`Wireframe color ${sw.label}`}
+                      onClick={(e) => {
+                        if (!snap.layers.wireframe) onSetLayer('wireframe', true);
+                        onSetWireframeColor(sw.hex);
+                        (e.currentTarget as HTMLElement).blur();
+                      }}
+                      style={{ backgroundColor: sw.hex }}
+                      className={`h-5 rounded border cursor-pointer ${
+                        snap.wireframeColor.toLowerCase() === sw.hex.toLowerCase()
+                          ? 'border-sky-300 ring-1 ring-sky-300 scale-105'
+                          : 'border-slate-700 opacity-85 hover:opacity-100'
+                      }`}
+                    />
+                  ))}
+                  <input
+                    type="color"
+                    aria-label="Drawer custom wireframe color"
+                    title="Custom color"
+                    value={snap.wireframeColor}
+                    onChange={(e) => {
+                      if (!snap.layers.wireframe) onSetLayer('wireframe', true);
+                      onSetWireframeColor(e.target.value);
+                    }}
+                    className="w-full h-5 rounded border border-slate-600/70 bg-transparent cursor-pointer p-0"
+                  />
+                </div>
+              )}
+            </div>
           </section>
 
           {/* Observer & Astronomy Telemetry */}
@@ -1764,17 +2114,20 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             <div className="text-slate-400 font-sans pt-1">
               WASD / Arrows pan · Q/E rotate · R/F zoom · Shift fast · Right-click map for ruler & toggles
             </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                onOpenImpressum();
-                blurOnDone(e);
-              }}
-              className="w-full mt-2 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md bg-slate-800/80 border border-slate-600/50 text-sky-200 hover:border-sky-400/70 font-sans font-medium cursor-pointer"
-            >
-              <Info className="w-3.5 h-3.5 text-sky-300" />
-              Impressum, Data Sources &amp; Credentials
-            </button>
+            <div className="pt-1.5 space-y-1.5">
+              <PWAInstallButton />
+              <button
+                type="button"
+                onClick={(e) => {
+                  onOpenImpressum();
+                  blurOnDone(e);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md bg-slate-800/80 border border-slate-600/50 text-sky-200 hover:border-sky-400/70 font-sans font-medium cursor-pointer"
+              >
+                <Info className="w-3.5 h-3.5 text-sky-300" />
+                Impressum, Data Sources &amp; Credentials
+              </button>
+            </div>
           </section>
         </div>
       )}

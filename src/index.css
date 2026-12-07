@@ -43,41 +43,75 @@ html, body, #root {
   left: 0;
   top: 0;
   white-space: nowrap;
-  font-size: 10px;
-  font-weight: 400;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.85);
+  font-size: 12px;
+  font-weight: 500;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96), 0 0 3px rgba(0, 0, 0, 0.9);
   transform-origin: 50% 100%;
   will-change: transform;
   user-select: none;
+  pointer-events: auto;
+}
+.map-label.pk,
+.map-label.tr,
+.map-label.city,
+.map-label.lidar,
+.map-label.geo {
+  transition: filter 120ms ease;
+}
+.map-label.pk:hover,
+.map-label.tr:hover,
+.map-label.city:hover,
+.map-label.lidar:hover,
+.map-label.geo:hover {
+  text-decoration: underline;
+  filter: brightness(1.18);
 }
 .map-label.pk {
-  color: #f472b6;
-  font-weight: 500;
+  color: #f9a8d4;
+  font-size: 12.5px;
+  font-weight: 600;
   cursor: pointer;
 }
 .map-label.tr {
-  color: #38bdf8;
-  font-weight: 500;
+  color: #7dd3fc;
+  font-size: 12.5px;
+  font-weight: 600;
   cursor: pointer;
 }
 .map-label.city {
-  color: #e2e8f0;
+  color: #f1f5f9;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
 }
 .map-label.geo {
-  color: rgba(226, 232, 240, 0.62);
-  font-size: 10px;
+  color: rgba(226, 232, 240, 0.84);
+  font-size: 11.5px;
+  font-weight: 600;
   letter-spacing: 0.08em;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
 }
 .map-label.mag {
   color: #93c5fd;
+  font-size: 11.5px;
   font-weight: 500;
   pointer-events: none;
 }
 .map-label.lidar {
   color: #5eead4;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.map-label.airport {
+  color: #e0f2fe;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(10, 17, 32, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 5px;
+  padding: 1px 5px;
   cursor: pointer;
 }
 .map-label.wx {
@@ -88,7 +122,53 @@ html, body, #root {
   border: 1px solid rgba(56, 189, 248, 0.35);
   border-radius: 5px;
   padding: 1px 5px;
-  font-size: 9.5px;
+  font-size: 10.5px;
+}
+.map-label.npc-hint {
+  color: #fef3c7;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(10, 17, 32, 0.82);
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  border-radius: 6px;
+  padding: 2px 7px;
+  pointer-events: none;
 }
 
-
+.map-label.local-feature {
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(7, 13, 25, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-left-width: 3px;
+  border-radius: 6px;
+  padding: 2px 7px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+  transition: transform 110ms ease, filter 110ms ease;
+}
+.map-label.local-feature:hover {
+  filter: brightness(1.15);
+}
+.map-label.local-feature.kind-peak {
+  border-left-color: #f59e0b;
+  color: #fde68a;
+}
+.map-label.local-feature.kind-hill {
+  border-left-color: #34d399;
+  color: #a7f3d0;
+}
+.map-label.local-feature.kind-river,
+.map-label.local-feature.kind-lake {
+  border-left-color: #38bdf8;
+  color: #bae6fd;
+}
+.map-label.local-feature.kind-town {
+  border-left-color: #cbd5e1;
+  color: #f1f5f9;
+}
+.map-label.local-feature.kind-landmark {
+  border-left-color: #f472b6;
+  color: #fbcfe8;
+}

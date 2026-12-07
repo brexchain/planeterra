@@ -232,6 +232,116 @@ export interface DisasterSnapshot {
   volcanoes: DisasterEvent[];
 }
 
+export type WasdTarget = 'lighthouse' | 'map';
+
+export type EyeAltitudePreset = 'localDetail' | 'ground' | 'lighthouse' | 'airliner' | 'iss';
+
+export interface ObsWeatherInfo {
+  status: 'idle' | 'loading' | 'live' | 'error';
+  placeName: string;
+  lat: number;
+  lon: number;
+  tempC: number | null;
+  humidityPct: number | null;
+  pressureHpa: number | null;
+  windKmh: number | null;
+  windDirDeg: number | null;
+  cloudTotalPct: number | null;
+  wmoCode: number | null;
+  wmoLabel: string;
+  precipKind: WeatherPrecipKind;
+}
+
+export interface YachtPort {
+  code: string;
+  name: string;
+  country: string;
+  lon: number;
+  lat: number;
+}
+
+export interface YachtRoute {
+  id: string;
+  code: string;
+  name: string;
+  yachtName: string;
+  recordTime: string;
+  avgKnots: number;
+  color: string;
+  note: string;
+  ports: YachtPort[];
+}
+
+export interface YachtSnapshot {
+  activeRouteId: string;
+  playing: boolean;
+  speedMult: number;
+  progress: number;
+  bowView: boolean;
+  curLat: number;
+  curLon: number;
+  curKnots: number;
+  headingDeg: number;
+  legIndex: number;
+  legLabel: string;
+  totalNm: number;
+  sailedNm: number;
+}
+
+export type LocalLandmarkKind = 'peak' | 'hill' | 'river' | 'lake' | 'town' | 'landmark';
+
+export interface LocalFeaturePoint {
+  id: string;
+  name: string;
+  kind: LocalLandmarkKind;
+  lat: number;
+  lon: number;
+  altM: number | null;
+  subtitle: string;
+  distanceKm: number;
+}
+
+export interface LocalWaterway {
+  id: string;
+  name: string;
+  kind: 'river' | 'stream' | 'lake';
+  points: Array<[number, number]>; // [lat, lon]
+}
+
+export interface LocalSavedAreaMeta {
+  key: string;
+  label: string;
+  lat: number;
+  lon: number;
+  savedAtIso: string;
+  featureCount: number;
+  pinnedOffline: boolean;
+}
+
+export interface LocalGroundSnapshot {
+  active: boolean;
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  dataSource: 'hd-live' | 'hd-offline' | 'global-fallback';
+  areaLabel: string;
+  centerLat: number;
+  centerLon: number;
+  radiusKm: number;
+  resolutionM: number;
+  minAltM: number;
+  maxAltM: number;
+  eyeAglM: number;
+  reliefScale: number;
+  wireframe: boolean;
+  showRivers: boolean;
+  showLabels: boolean;
+  filter: 'all' | 'peaks' | 'water' | 'landmarks';
+  pinnedOffline: boolean;
+  features: LocalFeaturePoint[];
+  waterwaysCount: number;
+  savedAreas: LocalSavedAreaMeta[];
+  errorText: string | null;
+}
+
 export interface LayerToggles {
   water: boolean;
   flatOceans: boolean;
@@ -249,6 +359,7 @@ export interface LayerToggles {
   seaDots: boolean;
   seaLines: boolean;
   flightRoutes: boolean;
+  yachtRoutes: boolean;
   weatherClouds: boolean;
   disasters: boolean;
   historyMap: boolean;
@@ -288,14 +399,19 @@ export interface EngineSnapshot {
   flipDeg: number;
   flipAxis: FlipAxis;
   eyeView: boolean;
+  wasdTarget: WasdTarget;
   ride: RideSpeedMode;
   speedValue: string;
+  timeSpeed: number;
+  timeSpeedMag: number;
+  timeDir: 1 | -1;
   simTimeMs: number;
   dayOfYear: number;
   exaggeration: number;
   bandStep: number;
   agl: number;
   meshDetail: number;
+  wireframeColor: string;
   polarityDir: 1 | -1;
   sunLat: number;
   sunLon: number;
@@ -311,6 +427,7 @@ export interface EngineSnapshot {
   obsGroundAlt: number;
   obsAlt: number;
   obsLocationLabel: string;
+  obsWeather: ObsWeatherInfo;
   obsSunAlt: number;
   obsSunAz: number;
   obsSunDayMin: number;
@@ -330,6 +447,8 @@ export interface EngineSnapshot {
   layers: LayerToggles;
   ruler: RulerState;
   flight: FlightSnapshot;
+  yacht: YachtSnapshot;
   weather: WeatherSnapshot;
   disasters: DisasterSnapshot;
+  localGround: LocalGroundSnapshot;
 }
