@@ -1,14 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Eye, Layers, ScanLine, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Eye, Layers, Move, ScanLine, X } from 'lucide-react';
 import { LIDAR_ARCHAEOLOGY_SITES, LidarArchaeologySite } from '../data/lidarSites';
 import { fetchNasaLidarTileScan, NasaLidarTileResult } from '../engine/nasaLidarScan';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
 
 interface LidarSiteOverlayProps {
   obsLat: number;
   obsLon: number;
   eyeView: boolean;
   globeMode: boolean;
-  navRigVisible: boolean;
+  rightDockOpen?: boolean;
   onSelectSite: (siteId: string) => void;
   onToggleEyeView: () => void;
   onClose: () => void;
@@ -19,11 +20,12 @@ export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
   obsLon,
   eyeView,
   globeMode,
-  navRigVisible,
+  rightDockOpen = true,
   onSelectSite,
   onToggleEyeView,
   onClose,
 }) => {
+  const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
   const terrainCanvasRef = useRef<HTMLCanvasElement>(null);
   const [scan, setScan] = useState<NasaLidarTileResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -172,16 +174,22 @@ export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
 
   return (
     <aside
-      className={`fixed top-[134px] z-20 w-[332px] max-h-[calc(100vh-290px)] overflow-y-auto drawer-scroll bg-[#0a1120]/74 border border-teal-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
-        navRigVisible ? 'right-[264px]' : 'right-4'
-      }`}
+      ref={setPanelRef}
+      style={dragStyle}
+      className={`fixed top-[88px] z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-100px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-teal-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+        rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'
+      } ${isDragging ? 'ring-1 ring-teal-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       {activeSite ? (
         <>
-          <div className="flex items-start justify-between gap-2">
+          <div
+            {...dragHandleProps}
+            className="flex items-start justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
+          >
             <div className="min-w-0">
               <div className="inline-flex items-center gap-1.5 text-[10.5px] uppercase tracking-wider font-semibold text-teal-300">
+                <Move className="w-3 h-3 text-slate-400 shrink-0" />
                 <ScanLine className="w-3.5 h-3.5 shrink-0" />
                 <span>LiDAR Bare-Earth Scenery</span>
               </div>

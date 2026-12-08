@@ -40,6 +40,19 @@ export const RulerHud: React.FC<RulerHudProps> = ({
           <span className="font-mono-tabular font-semibold text-teal-300 whitespace-nowrap">
             Total {ruler.totalKm.toLocaleString('en-US', { maximumFractionDigits: 1 })} km
           </span>
+          {ruler.seabedTotalKm !== undefined &&
+            ruler.seabedTotalKm > 0 &&
+            ruler.minDepthM !== null &&
+            ruler.minDepthM !== undefined &&
+            ruler.minDepthM < -20 && (
+              <>
+                <span aria-hidden="true" className="text-slate-500">·</span>
+                <span className="font-mono-tabular text-sky-200 whitespace-nowrap">
+                  Seabed {ruler.seabedTotalKm.toLocaleString('en-US', { maximumFractionDigits: 1 })} km · Min{' '}
+                  {Math.round(ruler.minDepthM).toLocaleString('en-US')} m
+                </span>
+              </>
+            )}
         </div>
 
         <div className="flex items-center gap-1.5">

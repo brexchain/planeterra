@@ -25,6 +25,7 @@ export interface PlaceEntry {
 
 export type TerrainMode =
   | 'terrain'
+  | 'seasons'
   | 'lidarXray'
   | 'bathymetry'
   | 'reliefSlope'
@@ -186,6 +187,9 @@ export interface RulerState {
   points: RulerPoint[];
   segmentsKm: number[];
   totalKm: number;
+  seabedTotalKm?: number;
+  minDepthM?: number | null;
+  maxDepthM?: number | null;
 }
 
 export interface ContextMenuState {
@@ -342,6 +346,57 @@ export interface LocalGroundSnapshot {
   errorText: string | null;
 }
 
+export type SubseaCableRegion =
+  | 'transatlantic'
+  | 'transpacific'
+  | 'eurasia-africa'
+  | 'americas-polar';
+
+export interface SubseaCableRoute {
+  id: string;
+  name: string;
+  region: SubseaCableRegion;
+  color: string;
+  lengthKm: number;
+  capacityTbps: number;
+  year: number;
+  ownerSummary: string;
+  hubs: string[];
+  waypoints: Array<[number, number]>; // [lon, lat]
+}
+
+export interface SubseaCableSnapshot {
+  enabled: boolean;
+  showPulses: boolean;
+  showStations: boolean;
+  showTransatlantic: boolean;
+  showTranspacific: boolean;
+  showEurasiaAfrica: boolean;
+  showAmericasPolar: boolean;
+  seabedMode: boolean;
+  selectedCableId: string | null;
+  activeCount: number;
+}
+
+export interface IssSnapshot {
+  active: boolean;
+  playing: boolean;
+  cockpitView: boolean;
+  speedMult: number;
+  trailEnabled: boolean;
+  trailColor: string;
+  trailThickness: number;
+  showFutureArc: boolean;
+  curLat: number;
+  curLon: number;
+  altKm: number;
+  speedKmh: number;
+  headingDeg: number;
+  orbitCount: number;
+  trailPoints: number;
+  isDaylit: boolean;
+}
+
 export interface LayerToggles {
   water: boolean;
   flatOceans: boolean;
@@ -360,6 +415,8 @@ export interface LayerToggles {
   seaLines: boolean;
   flightRoutes: boolean;
   yachtRoutes: boolean;
+  subseaCables: boolean;
+  issOrbit: boolean;
   weatherClouds: boolean;
   disasters: boolean;
   historyMap: boolean;
@@ -448,6 +505,8 @@ export interface EngineSnapshot {
   ruler: RulerState;
   flight: FlightSnapshot;
   yacht: YachtSnapshot;
+  cables: SubseaCableSnapshot;
+  iss: IssSnapshot;
   weather: WeatherSnapshot;
   disasters: DisasterSnapshot;
   localGround: LocalGroundSnapshot;

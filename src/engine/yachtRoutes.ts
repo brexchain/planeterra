@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { WORLD_RECORD_YACHTS } from '../data/yachts';
 import { YachtRoute, YachtSnapshot } from '../types/earth';
 import { haversineKm, morphNormal, morphPos, RAD_DEG, sphDir } from './astronomy';
@@ -17,7 +20,10 @@ interface BuiltYachtData {
   samples: YachtSample[];
   totalKm: number;
   legCumKm: number[];
-  line: THREE.Line;
+  line: Line2;
+  lineGeo: LineGeometry;
+  lineMat: LineMaterial;
+  ptsArr: Float32Array;
   yachtGroup: THREE.Group;
   portBuoys: THREE.Group[];
 }
@@ -62,6 +68,7 @@ export interface YachtSystem {
   ) => void;
   invalidateTracks: () => void;
   setVisible: (visible: boolean) => void;
+  setResolution: (w: number, h: number) => void;
   dispose: () => void;
 }
 
@@ -257,6 +264,8 @@ export function createYachtSystem(initialSampleGroundM: (lon: number, lat: numbe
   let progress = 0.08;
   let bowView = false;
   let visible = false;
+  let resW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  let resH = typeof window !== 'undefined' ? window.innerHeight : 720;
 
   const buoyRingGeo = new THREE.RingGeometry(1.1, 2.0, 12);
   const buoySpireGeo = new THREE.ConeGeometry(0.65, 2.0, 5);
@@ -269,7 +278,7 @@ export function createYachtSystem(initialSampleGroundM: (lon: number, lat: numbe
     const legCumKm: number[] = [0];
     let cumKm = 0;
 
-    const stepsPerLeg = 44;
+    const stepsPerLeg = 72;
     for (let i = 0; i < route.ports.length - 1; i++) {
       const a = route.ports[i];
       const b = route.ports[i + 1];
@@ -291,16 +300,20 @@ export function createYachtSystem(initialSampleGroundM: (lon: number, lat: numbe
       legCumKm.push(cumKm);
     }
 
-    const linePos = new Float32Array(samples.length * 3);
-    const lineGeo = new THREE.BufferGeometry();
-    lineGeo.setAttribute('position', new THREE.BufferAttribute(linePos, 3));
-    const lineMat = new THREE.LineBasicMaterial({
-      color: new THREE.Color(route.color),
+    const ptsArr = new Float32Array(samples.length * 3);
+    const lineGeo = new LineGeometry();
+    lineGeo.setPositions(ptsArr);
+    const lineMat = new LineMaterial({
+      color: 0x000000,
+      linewidth: rIdx === 0 ? 2.6 : 1.45,
       transparent: true,
-      opacity: rIdx === 0 ? 0.94 : 0.36,
+      opacity: rIdx === 0 ? 0.94 : 0.34,
+      depthWrite: false,
     });
-    const line = new THREE.Line(lineGeo, lineMat);
+    lineMat.resolution.set(resW, resH);
+    const line = new Line2(lineGeo, lineMat);
     line.frustumCulled = false;
+    line.renderOrder = 4;
     group.add(line);
 
     const portBuoys: THREE.Group[] = [];
@@ -319,6 +332,9 @@ export function createYachtSystem(initialSampleGroundM: (lon: number, lat: numbe
       totalKm: cumKm,
       legCumKm,
       line,
+      lineGeo,
+      lineMat,
+      ptsArr,
       yachtGroup,
       portBuoys,
     });
@@ -391,17 +407,20 @@ export function createYachtSystem(initialSampleGroundM: (lon: number, lat: numbe
 
     for (const b of routes) {
       const isAct = b.route.id === activeRouteId;
-      (b.line.material as THREE.LineBasicMaterial).opacity = isAct ? 0.94 : 0.32;
+      b.lineMat.linewidth = isAct ? 2.6 : 1.45;
+      b.lineMat.opacity = isAct ? 0.94 : 0.34;
 
-      const attr = b.line.geometry.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < b.samples.length; i++) {
         const sp = b.samples[i];
         const hU = seaSurfaceUnits(sp.lon, sp.lat, sampleGroundM, uHS, flatOceans);
         morphPos(sp.sDisk, sp.lon, hU, gK, gY, tmpPosA);
-        attr.setXYZ(i, tmpPosA.x, tmpPosA.y, tmpPosA.z);
+        b.ptsArr[i * 3] = tmpPosA.x;
+        b.ptsArr[i * 3 + 1] = tmpPosA.y;
+        b.ptsArr[i * 3 + 2] = tmpPosA.z;
       }
-      attr.needsUpdate = true;
-      b.line.geometry.computeBoundingSphere();
+      b.lineGeo.setPositions(b.ptsArr);
+      b.line.computeLineDistances();
+      b.lineGeo.computeBoundingSphere();
 
       for (let p = 0; p < b.route.ports.length; p++) {
         const port = b.route.ports[p];
@@ -541,12 +560,19 @@ export function createYachtSystem(initialSampleGroundM: (lon: number, lat: numbe
       visible = v;
       group.visible = v;
     },
+    setResolution: (w, h) => {
+      resW = Math.max(1, w);
+      resH = Math.max(1, h);
+      for (const b of routes) {
+        b.lineMat.resolution.set(resW, resH);
+      }
+    },
     dispose: () => {
       buoyRingGeo.dispose();
       buoySpireGeo.dispose();
       for (const b of routes) {
-        b.line.geometry.dispose();
-        (b.line.material as THREE.Material).dispose();
+        b.lineGeo.dispose();
+        b.lineMat.dispose();
         for (const buoy of b.portBuoys) {
           buoy.traverse((obj) => {
             if (obj instanceof THREE.Mesh) {

@@ -250,6 +250,12 @@ export const PRESETS: PresetDefinition[] = [
     group: 'scenic',
   },
   {
+    id: 'seasonsEurasia',
+    label: 'Seasons · Europe & Asia Snow Cycle',
+    subtitle: 'Tilted ISS view · Winter snow melts at Tropic of Cancer',
+    group: 'scenic',
+  },
+  {
     id: 'himalaya',
     label: 'Himalaya & Tibetan Roof',
     subtitle: 'Everest ridge & plateau relief',

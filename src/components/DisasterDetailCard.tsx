@@ -6,15 +6,17 @@ import {
   Flame,
   Globe2,
   MapPin,
+  Move,
   Waves,
   X,
 } from 'lucide-react';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
 import { DisasterEvent } from '../types/earth';
 
 interface DisasterDetailCardProps {
   event: DisasterEvent;
   globeMode: boolean;
-  navRigVisible: boolean;
+  rightDockOpen?: boolean;
   onClose: () => void;
   onFocusEvent: (id: string) => void;
   onToggleGlobe: () => void;
@@ -23,28 +25,37 @@ interface DisasterDetailCardProps {
 export const DisasterDetailCard: React.FC<DisasterDetailCardProps> = ({
   event,
   globeMode,
-  navRigVisible,
+  rightDockOpen = true,
   onClose,
   onFocusEvent,
   onToggleGlobe,
 }) => {
   const isQuake = event.kind === 'earthquake';
+  const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
 
   return (
     <aside
+      ref={setPanelRef}
+      style={dragStyle}
       aria-label="Selected Earthquake or Volcano Details"
-      className={`fixed top-[134px] z-20 w-[min(316px,calc(100vw-16px))] bg-[#0a1120]/82 backdrop-blur-sm border rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[88px] z-20 w-[min(316px,calc(100vw-16px))] bg-[#0a101d]/88 backdrop-blur-md border rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2 text-xs transition-[right] duration-150 ${
         isQuake ? 'border-amber-400/50' : 'border-orange-500/50'
-      } ${navRigVisible ? 'right-2 md:right-[264px]' : 'right-2 md:right-4'}`}
+      } ${rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'} ${
+        isDragging ? 'ring-1 ring-amber-400/75' : ''
+      }`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <div className="flex items-start justify-between gap-2">
+      <div
+        {...dragHandleProps}
+        className="flex items-start justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
+      >
         <div className="min-w-0">
           <div
             className={`inline-flex items-center gap-1.5 text-[10.5px] uppercase tracking-wider font-semibold ${
               isQuake ? 'text-amber-300' : 'text-orange-300'
             }`}
           >
+            <Move className="w-3 h-3 text-slate-400 shrink-0" />
             {isQuake ? (
               <Activity className="w-3.5 h-3.5 shrink-0" />
             ) : (

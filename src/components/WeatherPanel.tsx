@@ -7,6 +7,7 @@ import {
   Compass,
   Globe2,
   Layers,
+  Move,
   Pause,
   Play,
   RefreshCw,
@@ -14,12 +15,13 @@ import {
   Wind,
   X,
 } from 'lucide-react';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
 import { WeatherPrecipKind, WeatherSnapshot, WeatherStationLive } from '../types/earth';
 
 interface WeatherPanelProps {
   weather: WeatherSnapshot;
   globeMode: boolean;
-  navRigVisible: boolean;
+  rightDockOpen?: boolean;
   flightHudOpen?: boolean;
   onClose: () => void;
   onRefresh: () => void;
@@ -86,7 +88,7 @@ function StationIcon({ st }: { st: WeatherStationLive }) {
 export const WeatherPanel: React.FC<WeatherPanelProps> = ({
   weather,
   globeMode,
-  navRigVisible,
+  rightDockOpen = true,
   flightHudOpen = false,
   onClose,
   onRefresh,
@@ -98,6 +100,7 @@ export const WeatherPanel: React.FC<WeatherPanelProps> = ({
   onToggleGlobe,
 }) => {
   const [stationFilter, setStationFilter] = useState<'all' | 'precip' | 'cloudy'>('all');
+  const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
 
   const blurOnDone = (e: React.SyntheticEvent<HTMLElement>) => {
     (e.currentTarget as HTMLElement).blur();
@@ -132,22 +135,28 @@ export const WeatherPanel: React.FC<WeatherPanelProps> = ({
 
   return (
     <aside
+      ref={setPanelRef}
+      style={dragStyle}
       aria-label="Live Weather & 3D Clouds Navigation Panel"
-      className={`fixed top-[134px] z-20 w-[min(344px,calc(100vw-16px))] max-h-[calc(100vh-225px)] md:max-h-[calc(100vh-185px)] overflow-y-auto drawer-scroll bg-[#0a1120]/78 backdrop-blur-sm border border-cyan-400/40 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[88px] z-20 w-[min(338px,calc(100vw-16px))] max-h-[calc(100vh-100px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-cyan-400/40 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
         flightHudOpen
-          ? navRigVisible
-            ? 'right-2 md:right-[612px]'
-            : 'right-2 md:right-[364px]'
-          : navRigVisible
-            ? 'right-2 md:right-[264px]'
-            : 'right-2 md:right-4'
-      }`}
+          ? rightDockOpen
+            ? 'right-2 md:right-[636px]'
+            : 'right-2 md:right-[356px]'
+          : rightDockOpen
+            ? 'right-2 md:right-[296px]'
+            : 'right-2 md:right-3'
+      } ${isDragging ? 'ring-1 ring-cyan-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Header + Upper-Right Red X Close Button */}
-      <div className="flex items-start justify-between gap-2">
+      {/* Draggable Header + Upper-Right Red X Close Button */}
+      <div
+        {...dragHandleProps}
+        className="flex items-start justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
+      >
         <div className="min-w-0">
           <div className="inline-flex items-center gap-1.5 text-[10.5px] uppercase tracking-wider font-semibold text-cyan-300">
+            <Move className="w-3 h-3 text-slate-400 shrink-0" />
             <Cloud className="w-3.5 h-3.5 shrink-0" />
             <span>Live Global Weather</span>
           </div>

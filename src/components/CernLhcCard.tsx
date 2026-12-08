@@ -1,5 +1,6 @@
 import React from 'react';
-import { Magnet, RefreshCw, Sparkles, X } from 'lucide-react';
+import { Magnet, Move, RefreshCw, Sparkles, X } from 'lucide-react';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
 import { CernMagneticMode, MagneticFlowMode } from '../types/earth';
 
 interface CernLhcCardProps {
@@ -8,7 +9,7 @@ interface CernLhcCardProps {
   polarityDir: 1 | -1;
   cernVortexTwist: boolean;
   cernNullKm: number;
-  navRigVisible: boolean;
+  rightDockOpen?: boolean;
   onSetCernMode: (mode: CernMagneticMode) => void;
   onSetMagneticFlowMode: (mode: MagneticFlowMode) => void;
   onToggleVortexTwist: (enabled: boolean) => void;
@@ -22,27 +23,34 @@ export const CernLhcCard: React.FC<CernLhcCardProps> = ({
   polarityDir,
   cernVortexTwist,
   cernNullKm,
-  navRigVisible,
+  rightDockOpen = true,
   onSetCernMode,
   onSetMagneticFlowMode,
   onToggleVortexTwist,
   onReversePolarity,
   onHideCern,
 }) => {
+  const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
   const blurOnDone = (e: React.SyntheticEvent<HTMLElement>) => {
     (e.currentTarget as HTMLElement).blur();
   };
 
   return (
     <aside
-      className={`fixed top-[134px] z-20 w-[308px] bg-[#0a1120]/76 backdrop-blur-sm border border-sky-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
-        navRigVisible ? 'right-[264px]' : 'right-4'
-      }`}
+      ref={setPanelRef}
+      style={dragStyle}
+      className={`fixed top-[88px] z-20 w-[min(308px,calc(100vw-16px))] bg-[#0a101d]/88 backdrop-blur-md border border-sky-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+        rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'
+      } ${isDragging ? 'ring-1 ring-sky-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <div className="flex items-start justify-between gap-2">
+      <div
+        {...dragHandleProps}
+        className="flex items-start justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
+      >
         <div>
           <div className="inline-flex items-center gap-1.5 text-[10.5px] uppercase tracking-wider font-semibold text-sky-300">
+            <Move className="w-3 h-3 text-slate-400 shrink-0" />
             <Magnet className="w-3.5 h-3.5" />
             CERN LHC Magnetic Engine
           </div>

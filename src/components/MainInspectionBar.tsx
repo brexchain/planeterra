@@ -1,8 +1,8 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Anchor,
   CalendarClock,
   ChevronDown,
+  ChevronUp,
   Clock,
   Cloud,
   CloudDrizzle,
@@ -17,13 +17,16 @@ import {
   Footprints,
   Gauge,
   Globe2,
+  Layers,
+  LocateFixed,
   MapPin,
   Moon,
   Mountain,
-  Navigation,
-  Orbit,
   Plane,
   RefreshCw,
+  Satellite,
+  Search,
+  Sparkles,
   Sun,
   Wind,
   X,
@@ -31,68 +34,63 @@ import {
 import { LIDAR_ARCHAEOLOGY_SITES } from '../data/lidarSites';
 import { CITIES_BY_CONTINENT, PEAKS, TRENCHES } from '../data/places';
 import { EARTH_RADIUS_KM, formatSimUtc } from '../engine/astronomy';
-import { useSwipeAway } from '../hooks/useSwipeAway';
 import {
   EngineSnapshot,
   EyeAltitudePreset,
   ObsWeatherInfo,
   TerrainMode,
 } from '../types/earth';
+import { LighthouseIcon } from './LighthouseIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 import { RulerHud } from './RulerHud';
 
 interface MainInspectionBarProps {
   snap: EngineSnapshot;
   visible: boolean;
-  drawerOpen: boolean;
-  flightHudOpen: boolean;
-  yachtHudOpen: boolean;
-  weatherPanelOpen: boolean;
   onShow: () => void;
   onHide: () => void;
-  onSetMode: (mode: TerrainMode) => void;
   onSelectPlace: (placeId: string) => void;
-  onToggleFlip: () => void;
-  onToggleGlobe: () => void;
-  onGlobeBodyView: (which: 'moon' | 'sun') => void;
-  onCameraPresetView: (v: 'top' | 'tilt' | 'edge') => void;
   onToggleEyeView: () => void;
-  onSelectEyeAltitudePreset: (preset: EyeAltitudePreset) => void;
-  onToggleFlightHud: () => void;
-  onToggleYachtHud: () => void;
-  onToggleWeatherPanel: () => void;
+  onToggleEyeAltitudePreset: (preset: EyeAltitudePreset) => void;
+  onToggleMode: (mode: TerrainMode) => void;
+  onToggleGlobe: () => void;
+  onToggleFlip: () => void;
+  onCameraPresetView: (v: 'top' | 'tilt' | 'edge') => void;
+  onUseMyGps?: () => void;
+  gpsBusy?: boolean;
   onUndoRuler: () => void;
   onFinishRulerPlacing: () => void;
   onClearRuler: () => void;
 }
 
-const INSPECTION_MODES: Array<{ id: TerrainMode; label: string }> = [
-  { id: 'terrain', label: 'Terrain' },
-  { id: 'weather', label: 'Weather' },
-  { id: 'lidarXray', label: 'LiDAR X-Ray' },
-  { id: 'bathymetry', label: 'Sea Depths' },
-  { id: 'reliefSlope', label: 'Slope Relief' },
-  { id: 'infrared', label: 'Infrared' },
-  { id: 'sight', label: 'Eye of Sight' },
-  { id: 'magneticOnly', label: 'Magnetic Only' },
+interface SearchPlaceItem {
+  id: string;
+  name: string;
+  group: string;
+  meta: string;
+}
+
+const FAST_INSPECT_MODES: Array<{ id: TerrainMode; label: string; title: string }> = [
+  { id: 'terrain', label: 'Terrain', title: 'Topographic elevation & ocean depth shader' },
+  { id: 'seasons', label: 'Seasons', title: 'Winter snowpack & summer melt cycle across Europe & Asia' },
+  { id: 'weather', label: 'Weather', title: 'Live global clouds, wind vectors & precipitation' },
+  { id: 'lidarXray', label: 'LiDAR', title: 'NASA canopy-stripped bare-earth archaeological X-Ray' },
+  { id: 'bathymetry', label: 'Sea Depths', title: 'Submerged seafloor bathymetry & ocean ridges' },
+  { id: 'reliefSlope', label: 'Slope', title: 'Tectonic scarp gradient & relief contrast' },
+  { id: 'magneticOnly', label: 'Mag Only', title: 'Hide Earth surface and isolate magnetic flux' },
 ];
 
-const EYE_ALT_PRESETS: Array<{
+const FAST_ALTITUDE_PRESETS: Array<{
   id: EyeAltitudePreset;
   label: string;
   title: string;
   agl: number;
+  icon: 'hd' | 'walk' | 'plane' | 'iss';
 }> = [
-  {
-    id: 'localDetail',
-    label: 'Ground HD',
-    title: 'Most Detailed Local Ground View (~28 m Terrain, Mountains, Rivers & Offline)',
-    agl: 28,
-  },
-  { id: 'ground', label: 'Walk 0m', title: 'Ground Walk (0 m AGL, terrain-hugging)', agl: 0 },
-  { id: 'lighthouse', label: '1 km', title: 'Lighthouse View (1,000 m AGL)', agl: 1000 },
-  { id: 'airliner', label: 'Plane 10 km', title: 'Airliner Cruise Altitude (10 km AGL)', agl: 10000 },
-  { id: 'iss', label: 'ISS 400 km', title: 'ISS Orbital View (400 km AGL)', agl: 400000 },
+  { id: 'localDetail', label: 'HD 28m', title: 'Most detailed 28 m local ground explorer (offline ready)', agl: 28, icon: 'hd' },
+  { id: 'ground', label: 'Walk 0m', title: 'Walk on ground surface (0 m AGL)', agl: 0, icon: 'walk' },
+  { id: 'airliner', label: '10 km', title: 'Commercial airliner altitude (10 km)', agl: 10000, icon: 'plane' },
+  { id: 'iss', label: 'ISS 400k', title: 'ISS orbital height (400 km)', agl: 400000, icon: 'iss' },
 ];
 
 function degToCompass(deg: number): string {
@@ -127,7 +125,7 @@ function describeDaylight(sunAlt: number, dayMin: number, dayMax: number): strin
   return 'Night';
 }
 
-function renderWeatherIcon(wx: ObsWeatherInfo, sunAlt: number, sizeClass = 'w-5 h-5') {
+function renderWeatherIcon(wx: ObsWeatherInfo, sunAlt: number, sizeClass = 'w-4 h-4') {
   const code = wx.wmoCode;
   if (wx.precipKind === 'thunderstorm' || (code !== null && code >= 95)) {
     return <CloudLightning className={`${sizeClass} text-amber-300 shrink-0`} />;
@@ -177,30 +175,115 @@ function renderWeatherIcon(wx: ObsWeatherInfo, sunAlt: number, sizeClass = 'w-5 
 export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
   snap,
   visible,
-  drawerOpen,
-  flightHudOpen,
-  yachtHudOpen,
-  weatherPanelOpen,
   onShow,
   onHide,
-  onSetMode,
   onSelectPlace,
-  onToggleFlip,
-  onToggleGlobe,
-  onGlobeBodyView,
-  onCameraPresetView,
   onToggleEyeView,
-  onSelectEyeAltitudePreset,
-  onToggleFlightHud,
-  onToggleYachtHud,
-  onToggleWeatherPanel,
+  onToggleEyeAltitudePreset,
+  onToggleMode,
+  onToggleGlobe,
+  onToggleFlip,
+  onCameraPresetView,
+  onUseMyGps,
+  gpsBusy = false,
   onUndoRuler,
   onFinishRulerPlacing,
   onClearRuler,
 }) => {
+  const [jumpOpen, setJumpOpen] = useState(false);
+  const [telemetryExpanded, setTelemetryExpanded] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const jumpContainerRef = useRef<HTMLDivElement>(null);
+
+  const allPlaces = useMemo<SearchPlaceItem[]>(() => {
+    const list: SearchPlaceItem[] = [];
+    for (const site of LIDAR_ARCHAEOLOGY_SITES) {
+      list.push({
+        id: site.id,
+        name: site.name,
+        group: 'LiDAR Archaeology',
+        meta: `Survey ${site.surveyYear}`,
+      });
+    }
+    for (const [name, , , alt] of PEAKS) {
+      list.push({
+        id: `pk:${name}`,
+        name,
+        group: 'Mountain Peaks',
+        meta: `${alt.toLocaleString('en-US')} m`,
+      });
+    }
+    for (const [continent, cities] of Object.entries(CITIES_BY_CONTINENT) as Array<
+      [string, Array<[string, number, number]>]
+    >) {
+      for (const [name] of cities) {
+        list.push({
+          id: `city:${continent}:${name}`,
+          name,
+          group: continent === 'Antarctica' ? 'Antarctica' : `${continent} Cities`,
+          meta: continent,
+        });
+      }
+    }
+    for (const [name, , , alt] of TRENCHES) {
+      list.push({
+        id: `tr:${name}`,
+        name,
+        group: 'Ocean Trenches',
+        meta: `${alt.toLocaleString('en-US')} m`,
+      });
+    }
+    return list;
+  }, []);
+
+  const filteredPlaces = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return allPlaces.slice(0, 48);
+    return allPlaces
+      .filter(
+        (item) =>
+          item.name.toLowerCase().includes(q) ||
+          item.group.toLowerCase().includes(q) ||
+          item.meta.toLowerCase().includes(q)
+      )
+      .slice(0, 60);
+  }, [allPlaces, searchQuery]);
+
+  // Support Cmd+K / Ctrl+K shortcut for Quick Jump palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setJumpOpen((prev) => !prev);
+      } else if (e.key === 'Escape' && jumpOpen) {
+        setJumpOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [jumpOpen]);
+
+  useEffect(() => {
+    if (jumpOpen) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    } else {
+      setSearchQuery('');
+    }
+  }, [jumpOpen]);
+
+  useEffect(() => {
+    if (!jumpOpen) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (jumpContainerRef.current && !jumpContainerRef.current.contains(e.target as Node)) {
+        setJumpOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handleOutside);
+    return () => window.removeEventListener('pointerdown', handleOutside);
+  }, [jumpOpen]);
+
   const utcFmt = formatSimUtc(snap.simTimeMs);
-  const datePart = utcFmt.dateDisplay;
-  const timePart = utcFmt.timeDisplay;
   const groundRounded = Math.round(snap.obsGroundAlt);
   const localSolar = formatLocalSolarTime(snap.simTimeMs, snap.obsLon);
   const daylightLabel = describeDaylight(snap.obsSunAlt, snap.obsSunDayMin, snap.obsSunDayMax);
@@ -208,53 +291,41 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
   const latStr = `${Math.abs(snap.obsLat).toFixed(2)}°${snap.obsLat >= 0 ? 'N' : 'S'}`;
   const lonStr = `${Math.abs(snap.obsLon).toFixed(2)}°${snap.obsLon >= 0 ? 'E' : 'W'}`;
   const isWalking = snap.agl <= 50;
+  const normFlipDeg = ((snap.flipDeg % 360) + 360) % 360;
+  const isFlipped = normFlipDeg > 90 && normFlipDeg < 270;
   const wx = snap.obsWeather;
 
   const blurOnDone = (e: React.SyntheticEvent<HTMLElement>) => {
     (e.currentTarget as HTMLElement).blur();
   };
 
-  const { swipeProps, swipeStyle } = useSwipeAway({
-    direction: 'eitherX',
-    onDismiss: onHide,
-    threshold: 56,
-    disabled: !visible,
-  });
-
   if (!visible) {
     return (
-      <div
-        className={`fixed top-2.5 z-20 flex flex-col items-center gap-1.5 pointer-events-none transition-[left] duration-200 ${
-          drawerOpen ? 'left-[348px] right-[118px]' : 'left-1/2 -translate-x-1/2'
-        }`}
-      >
+      <div className="fixed top-2 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 pointer-events-none">
         <button
           type="button"
-          title="Restore Main Inspection Bar"
+          title="Restore Top Observatory Bar, NPC Position & Fast View Strip"
           onClick={(e) => {
             onShow();
             blurOnDone(e);
           }}
           onPointerDown={(e) => e.stopPropagation()}
-          className="inline-flex items-center gap-2 px-3 py-1 bg-[#0a1120]/85 border border-slate-400/25 rounded-full text-[11px] text-slate-200 hover:border-sky-400/60 shadow-lg pointer-events-auto cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-2 px-3 py-1 bg-[#0a101d]/92 backdrop-blur-md border border-slate-400/25 rounded-full text-[11px] text-slate-200 hover:border-sky-400/60 shadow-lg pointer-events-auto cursor-pointer whitespace-nowrap max-w-[calc(100vw-16px)]"
         >
-          <MapPin className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-          <span className="text-xs font-bold text-amber-200 max-w-[150px] truncate">
+          <LighthouseIcon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          <span className="text-amber-200 font-semibold truncate max-w-[120px]">
             {snap.obsLocationLabel}
           </span>
-          {wx.tempC !== null && (
-            <>
-              {renderWeatherIcon(wx, snap.obsSunAlt, 'w-3.5 h-3.5')}
-              <span className="font-mono-tabular font-semibold text-white">
-                {wx.tempC.toFixed(1)}°C
-              </span>
-            </>
-          )}
-          <span aria-hidden="true" className="text-slate-600">·</span>
-          <span className="font-mono-tabular text-sky-200">
-            {groundRounded.toLocaleString('en-US')} m
+          <span className="hidden sm:inline font-mono-tabular text-slate-300">
+            {latStr}, {lonStr}
           </span>
-          <ChevronDown className="w-3.5 h-3.5 text-sky-300" />
+          <span className="font-mono-tabular text-emerald-300">
+            {isWalking ? 'Walk 0m' : `+${formatAglDistance(snap.agl)}`}
+          </span>
+          {wx.tempC !== null && (
+            <span className="font-mono-tabular text-white">{wx.tempC.toFixed(1)}°C</span>
+          )}
+          <ChevronDown className="w-3.5 h-3.5 text-sky-300 shrink-0" />
         </button>
         <RulerHud
           ruler={snap.ruler}
@@ -267,160 +338,450 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
   }
 
   return (
-    <div
-      className={`fixed top-2.5 sm:top-3 z-20 flex flex-col items-center gap-1.5 pointer-events-none transition-[left] duration-200 ${
-        drawerOpen
-          ? 'left-2 right-2 md:left-[348px] md:right-[118px]'
-          : 'left-2 right-[108px] sm:left-4 sm:right-[118px]'
-      }`}
-    >
-      <div
-        style={swipeStyle}
-        {...swipeProps}
-        className="relative w-fit max-w-full bg-[#0a1120]/88 border border-slate-400/20 rounded-xl px-3 sm:px-3.5 py-2 shadow-xl pointer-events-auto flex flex-col items-center gap-1.5 touch-pan-y"
-        onPointerDown={(e) => {
-          e.stopPropagation();
-          swipeProps.onPointerDown(e);
-        }}
-      >
-        <button
-          type="button"
-          title="Close top bar (or swipe left/right)"
-          aria-label="Close Main Inspection Bar"
-          onClick={(e) => {
-            onHide();
-            blurOnDone(e);
-          }}
-          className="absolute top-2 right-2 z-10 inline-flex items-center justify-center p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
-
-        {/* Row 1: Large Place Title + Live Weather Icon & Temp + Key Atmospheric Telemetry */}
+    <header className="fixed top-2 left-2 right-2 z-30 flex flex-col gap-1.5 pointer-events-none">
+      {/* Row 1: Quick Jump + Prominent Lighthouse NPC Telemetry & Live Weather */}
+      <div className="flex flex-wrap items-start justify-between gap-1.5">
+        {/* Top-Left Brand + Searchable Quick Jump + Instant GPS */}
         <div
-          data-swipe-handle
-          className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-slate-200 w-full pr-8 cursor-grab active:cursor-grabbing"
+          ref={jumpContainerRef}
+          className="relative flex flex-col items-start pointer-events-auto"
+          onPointerDown={(e) => e.stopPropagation()}
         >
-          <div className="inline-flex items-center gap-1.5 min-w-0">
-            <MapPin className="w-4 h-4 text-amber-300 shrink-0" />
-            <span className="text-base sm:text-lg font-bold tracking-tight text-amber-200 truncate max-w-[230px] sm:max-w-[300px]">
-              {snap.obsLocationLabel}
-            </span>
-          </div>
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#0a101d]/90 backdrop-blur-md border border-slate-400/22 rounded-full shadow-xl max-w-[calc(100vw-16px)]">
+            <button
+              type="button"
+              title={snap.globeMode ? 'Switch to Flat Earth Disk' : 'Switch to 3D Globe'}
+              onClick={(e) => {
+                onToggleGlobe();
+                blurOnDone(e);
+              }}
+              className="inline-flex items-center gap-1 text-xs font-bold tracking-tight text-slate-100 hover:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Globe2
+                className={`w-3.5 h-3.5 shrink-0 ${snap.globeMode ? 'text-indigo-400' : 'text-emerald-400'}`}
+              />
+              <span>{snap.globeMode ? '3D Globe' : 'Earth Disk'}</span>
+            </button>
 
-          <span aria-hidden="true" className="text-slate-600">·</span>
+            <span aria-hidden="true" className="w-px h-3.5 bg-slate-700/80 shrink-0" />
 
-          <div
-            className="inline-flex items-center gap-1.5 whitespace-nowrap"
-            title={wx.wmoLabel}
-          >
-            {renderWeatherIcon(wx, snap.obsSunAlt, 'w-5 h-5')}
-            {wx.status === 'loading' && wx.tempC === null ? (
-              <span className="text-xs text-slate-400">Weather…</span>
-            ) : wx.tempC !== null ? (
-              <>
-                <span className="text-sm sm:text-base font-mono-tabular font-bold text-white">
-                  {wx.tempC.toFixed(1)}°C
-                </span>
-                <span className="text-xs text-sky-200 font-medium">{wx.wmoLabel}</span>
-              </>
-            ) : (
-              <span className="text-xs text-slate-400">{wx.wmoLabel}</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                setJumpOpen((p) => !p);
+                blurOnDone(e);
+              }}
+              className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 hover:text-white cursor-pointer min-w-0"
+            >
+              <Search className="w-3 h-3 text-slate-400 shrink-0" />
+              <span className="truncate max-w-[105px] sm:max-w-[165px]">
+                Jump city, peak…
+              </span>
+              <kbd className="hidden md:inline-block px-1 py-0.5 text-[9.5px] font-mono-tabular text-sky-300 bg-slate-800/90 border border-slate-700/70 rounded shrink-0">
+                ⌘K
+              </kbd>
+            </button>
+
+            {onUseMyGps && (
+              <button
+                type="button"
+                disabled={gpsBusy}
+                title="Jump to my real GPS location (28 m Ground HD)"
+                onClick={(e) => {
+                  onUseMyGps();
+                  blurOnDone(e);
+                }}
+                className="p-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/45 text-emerald-300 cursor-pointer shrink-0 disabled:opacity-60"
+              >
+                <LocateFixed className={`w-3 h-3 ${gpsBusy ? 'animate-spin' : ''}`} />
+              </button>
             )}
+
+            <PWAInstallButton compact />
           </div>
 
-          {wx.windKmh !== null && wx.windDirDeg !== null && (
-            <>
+          {/* Searchable Quick-Jump Dropdown */}
+          {jumpOpen && (
+            <div className="mt-1.5 w-[min(320px,calc(100vw-20px))] bg-[#0a101d]/95 backdrop-blur-md border border-slate-400/25 rounded-xl shadow-2xl overflow-hidden text-xs">
+              <div className="flex items-center gap-2 px-3 py-2 border-b border-slate-700/60">
+                <Search className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search cities, peaks, LiDAR sites, trenches…"
+                  className="w-full bg-transparent text-slate-100 placeholder:text-slate-500 text-xs focus:outline-none"
+                />
+                <button
+                  type="button"
+                  aria-label="Close quick jump"
+                  onClick={() => setJumpOpen(false)}
+                  className="p-0.5 rounded bg-rose-600/90 hover:bg-rose-500 text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+
+              {onUseMyGps && (
+                <div className="px-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={gpsBusy}
+                    onClick={() => {
+                      onUseMyGps();
+                      setJumpOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-400/45 text-emerald-200 font-semibold text-[11px] cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <LocateFixed className={`w-3.5 h-3.5 ${gpsBusy ? 'animate-spin' : ''}`} />
+                      {gpsBusy ? 'Locating GPS…' : 'My Current GPS Location (Ground HD)'}
+                    </span>
+                    <span className="text-[10px] font-mono-tabular text-emerald-300">28m</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="max-h-[290px] overflow-y-auto drawer-scroll p-1.5 space-y-0.5">
+                {filteredPlaces.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectPlace(item.id);
+                      setJumpOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-800/85 text-left cursor-pointer transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-100 truncate">{item.name}</div>
+                      <div className="text-[10px] text-slate-400 truncate">{item.group}</div>
+                    </div>
+                    <span className="text-[10px] font-mono-tabular text-amber-300 shrink-0">
+                      {item.meta}
+                    </span>
+                  </button>
+                ))}
+                {filteredPlaces.length === 0 && (
+                  <div className="py-4 text-center text-[11px] text-slate-400">
+                    No matching locations found.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Top-Right Prominent Location, Weather & Live Lighthouse NPC Coordinates/Height Pill */}
+        <div
+          className="relative flex flex-col items-end pointer-events-auto ml-auto"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="inline-flex flex-wrap items-center gap-1.5 sm:gap-2 px-2.5 py-1 bg-[#0a101d]/90 backdrop-blur-md border border-slate-400/22 rounded-full shadow-xl max-w-[calc(100vw-16px)] text-[11px]">
+            <button
+              type="button"
+              title={
+                snap.eyeView
+                  ? 'Lighthouse View active (click to toggle back to orbit)'
+                  : 'Enter Lighthouse View at this location'
+              }
+              onClick={(e) => {
+                onToggleEyeView();
+                blurOnDone(e);
+              }}
+              className="inline-flex items-center gap-1 min-w-0 cursor-pointer group"
+            >
+              <MapPin className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="font-bold text-xs sm:text-[12.5px] text-amber-200 group-hover:text-amber-100 truncate max-w-[110px] sm:max-w-[165px]">
+                {snap.obsLocationLabel}
+              </span>
+            </button>
+
+            {wx.tempC !== null && (
+              <span className="inline-flex items-center gap-1 font-mono-tabular text-slate-100 whitespace-nowrap">
+                {renderWeatherIcon(wx, snap.obsSunAlt, 'w-3.5 h-3.5')}
+                <span className="font-semibold">{wx.tempC.toFixed(1)}°C</span>
+                {wx.windKmh !== null && wx.windDirDeg !== null && (
+                  <span className="hidden xl:inline text-slate-400">
+                    · {Math.round(wx.windKmh)} km/h {degToCompass(wx.windDirDeg)}
+                  </span>
+                )}
+              </span>
+            )}
+
+            {/* Always-Visible Lighthouse NPC Position & Height Readout */}
+            <span
+              title="Live Lighthouse NPC coordinates, terrain ground elevation, and height above ground (AGL)"
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/12 border border-amber-400/35 font-mono-tabular text-[10.5px] whitespace-nowrap"
+            >
+              <LighthouseIcon className="w-3 h-3 text-amber-300 shrink-0" />
+              <span className="text-amber-100 font-semibold">
+                {latStr}, {lonStr}
+              </span>
               <span aria-hidden="true" className="text-slate-600 hidden sm:inline">·</span>
-              <span className="hidden sm:inline-flex items-center gap-1 text-xs font-mono-tabular text-slate-300 whitespace-nowrap">
-                <Wind className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                {Math.round(wx.windKmh)} km/h {degToCompass(wx.windDirDeg)}
+              <span className="text-sky-200 hidden sm:inline">
+                Gnd {groundRounded.toLocaleString('en-US')} m
               </span>
-            </>
-          )}
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span className={isWalking ? 'text-emerald-300 font-semibold' : 'text-amber-200 font-semibold'}>
+                {isWalking ? 'Walk 0m' : `+${formatAglDistance(snap.agl)}`}
+              </span>
+              <span className="hidden lg:inline text-slate-400">
+                · {poleDistKm.toLocaleString('en-US')} km N.P.
+              </span>
+            </span>
 
-          {wx.humidityPct !== null && wx.pressureHpa !== null && (
-            <>
-              <span aria-hidden="true" className="text-slate-600 hidden md:inline">·</span>
-              <span className="hidden md:inline-flex items-center gap-2 text-xs font-mono-tabular text-slate-300 whitespace-nowrap">
+            <span className="hidden md:inline font-mono-tabular text-emerald-300 whitespace-nowrap">
+              {localSolar}
+            </span>
+
+            <span className="hidden lg:inline font-mono-tabular text-sky-300 whitespace-nowrap">
+              {snap.compassHeading}
+            </span>
+
+            <button
+              type="button"
+              title={telemetryExpanded ? 'Hide extra telemetry' : 'Show full atmospheric & solar telemetry'}
+              onClick={(e) => {
+                setTelemetryExpanded((p) => !p);
+                blurOnDone(e);
+              }}
+              className="p-0.5 rounded hover:bg-slate-800 text-slate-300 cursor-pointer shrink-0"
+            >
+              {telemetryExpanded ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              title="Minimize top bar"
+              aria-label="Hide Top Bar"
+              onClick={(e) => {
+                onHide();
+                blurOnDone(e);
+              }}
+              className="p-0.5 rounded-full bg-rose-600/85 hover:bg-rose-500 text-white cursor-pointer shrink-0 transition-colors"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+
+          {/* Expanded Telemetry Popover */}
+          {telemetryExpanded && (
+            <div className="mt-1.5 w-[min(330px,calc(100vw-20px))] bg-[#0a101d]/94 backdrop-blur-md border border-slate-400/25 rounded-xl p-3 shadow-2xl space-y-2 text-[11px] text-slate-300">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 font-bold text-sm text-amber-200 truncate">
+                  {renderWeatherIcon(wx, snap.obsSunAlt, 'w-4 h-4')}
+                  <span className="truncate">{snap.obsLocationLabel}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    onToggleEyeView();
+                    blurOnDone(e);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] font-semibold cursor-pointer shrink-0 ${
+                    snap.eyeView
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                      : 'bg-amber-500/20 text-amber-200 border-amber-400/55 hover:bg-amber-500/35'
+                  }`}
+                >
+                  <LighthouseIcon className="w-3.5 h-3.5" />
+                  {snap.eyeView ? 'Lighthouse On' : 'Lighthouse View'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 font-mono-tabular text-[10.5px]">
+                <div className="inline-flex items-center gap-1">
+                  <Mountain className="w-3 h-3 text-sky-300 shrink-0" />
+                  <span>Ground {groundRounded.toLocaleString('en-US')} m</span>
+                </div>
+                <div className="inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3 text-amber-300 shrink-0" />
+                  <span>{localSolar} · {daylightLabel}</span>
+                </div>
+                {wx.windKmh !== null && wx.windDirDeg !== null && (
+                  <div className="inline-flex items-center gap-1">
+                    <Wind className="w-3 h-3 text-sky-300 shrink-0" />
+                    <span>{Math.round(wx.windKmh)} km/h {degToCompass(wx.windDirDeg)}</span>
+                  </div>
+                )}
+                {wx.humidityPct !== null && wx.pressureHpa !== null && (
+                  <div className="inline-flex items-center gap-1">
+                    <Droplets className="w-3 h-3 text-cyan-300 shrink-0" />
+                    <span>{Math.round(wx.humidityPct)}% · {Math.round(wx.pressureHpa)} hPa</span>
+                  </div>
+                )}
+                <div className="inline-flex items-center gap-1">
+                  <Compass className="w-3 h-3 text-sky-300 shrink-0" />
+                  <span>{poleDistKm.toLocaleString('en-US')} km N. Pole</span>
+                </div>
+                <div className="inline-flex items-center gap-1">
+                  <Gauge className="w-3 h-3 text-emerald-300 shrink-0" />
+                  <span>{isWalking ? 'Walking (0m)' : `+${formatAglDistance(snap.agl)} AGL`}</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-1.5 border-t border-slate-700/55 text-[10px] font-mono-tabular text-slate-400">
+                <span>{latStr}, {lonStr} · ☉ {Math.round(snap.obsSunAlt)}° · ☾ {Math.round(snap.obsMoonAlt)}°</span>
                 <span className="inline-flex items-center gap-1">
-                  <Droplets className="w-3 h-3 text-cyan-300 shrink-0" />
-                  {Math.round(wx.humidityPct)}%
+                  <CalendarClock className="w-3 h-3" />
+                  {utcFmt.dateDisplay}
                 </span>
-                <span className="inline-flex items-center gap-1">
-                  <Gauge className="w-3 h-3 text-slate-400 shrink-0" />
-                  {Math.round(wx.pressureHpa)} hPa
-                </span>
-              </span>
-            </>
+              </div>
+            </div>
           )}
         </div>
+      </div>
 
-        {/* Row 1b: Ground Elevation, NPC Mode, Local Solar Time, Sun/Moon & North Pole Distance */}
-        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-300 w-full">
-          <span className="font-mono-tabular text-slate-300 whitespace-nowrap">
-            {latStr}, {lonStr}
-          </span>
-          <span aria-hidden="true" className="text-slate-600">·</span>
-          <span className="inline-flex items-center gap-1 font-mono-tabular whitespace-nowrap">
-            <Mountain className="w-3 h-3 text-sky-300 shrink-0" />
-            <span className="text-slate-200">
-              Ground {groundRounded.toLocaleString('en-US')} m
-            </span>
-            <span aria-hidden="true" className="text-slate-600">/</span>
-            <span className={isWalking ? 'text-emerald-300 font-medium' : 'text-amber-300 font-medium'}>
-              {isWalking ? 'Walking (0 m AGL)' : `Flying +${formatAglDistance(snap.agl)}`}
-            </span>
-          </span>
-          <span aria-hidden="true" className="text-slate-600">·</span>
-          <span className="inline-flex items-center gap-1 font-mono-tabular text-amber-200 whitespace-nowrap">
-            <Clock className="w-3 h-3 text-amber-300 shrink-0" />
-            Local {localSolar} ({daylightLabel})
-          </span>
-          <span aria-hidden="true" className="text-slate-600 hidden sm:inline">·</span>
-          <span className="hidden sm:inline-flex items-center gap-1 font-mono-tabular text-sky-200 whitespace-nowrap">
-            <Compass className="w-3 h-3 text-sky-300 shrink-0" />
-            {poleDistKm.toLocaleString('en-US')} km from N. Pole
-          </span>
-          <span aria-hidden="true" className="text-slate-600 hidden lg:inline">·</span>
-          <span className="hidden lg:inline-flex items-center gap-1 font-mono-tabular text-slate-300 whitespace-nowrap">
-            ☉ {Math.round(snap.obsSunAlt)}° · ☾ {Math.round(snap.obsMoonAlt)}°
-          </span>
-          <span aria-hidden="true" className="text-slate-600">·</span>
-          <span className="inline-flex items-center gap-1 font-mono-tabular text-slate-400 whitespace-nowrap">
-            <CalendarClock className="w-3 h-3 text-slate-400 shrink-0" />
-            {datePart} · {timePart}
-          </span>
-        </div>
-
-        {/* Row 2: 1-Click Inspection Mode Tabs */}
-        <div className="flex flex-wrap items-center justify-center gap-1 pt-1 border-t border-slate-400/15 w-full">
-          <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-slate-400 mr-1 whitespace-nowrap">
+      {/* Row 2: Fast 1-Click Viewpoint & Inspect Strip */}
+      <div className="flex flex-col items-center gap-1">
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="pointer-events-auto inline-flex items-center gap-1 px-2 py-1 bg-[#0a101d]/86 backdrop-blur-md border border-slate-400/20 rounded-full shadow-lg max-w-full overflow-x-auto no-scrollbar text-[10.5px]"
+        >
+          {/* Fast Viewpoints */}
+          <span className="hidden lg:inline-flex items-center gap-1 px-1 text-[9.5px] uppercase tracking-wider font-semibold text-slate-400 shrink-0">
             <Eye className="w-3 h-3 text-sky-300" />
+            Views
+          </span>
+
+          <button
+            type="button"
+            title="Enter or exit first-person Lighthouse View (On/Off)"
+            onClick={(e) => {
+              onToggleEyeView();
+              blurOnDone(e);
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              snap.eyeView
+                ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow'
+                : 'bg-amber-500/20 text-amber-200 border-amber-400/55 hover:bg-amber-500/35'
+            }`}
+          >
+            <LighthouseIcon className="w-3 h-3 shrink-0" />
+            <span>Lighthouse</span>
+          </button>
+
+          {FAST_ALTITUDE_PRESETS.map((p) => {
+            const active =
+              p.id === 'localDetail'
+                ? snap.localGround.active || (snap.eyeView && snap.agl <= 40 && snap.agl > 0)
+                : snap.eyeView && Math.abs(snap.agl - p.agl) <= Math.max(15, p.agl * 0.12);
+            const IconEl =
+              p.icon === 'hd'
+                ? Sparkles
+                : p.icon === 'walk'
+                  ? Footprints
+                  : p.icon === 'plane'
+                    ? Plane
+                    : Satellite;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                title={p.title}
+                onClick={(e) => {
+                  onToggleEyeAltitudePreset(p.id);
+                  blurOnDone(e);
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-sky-500/85 border-sky-300 text-white'
+                    : 'bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-sky-400/70 hover:text-white'
+                }`}
+              >
+                <IconEl className="w-3 h-3 shrink-0" />
+                <span>{p.label}</span>
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            title="Toggle Flat Earth Disk / 3D Globe (On/Off)"
+            onClick={(e) => {
+              onToggleGlobe();
+              blurOnDone(e);
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              snap.globeMode
+                ? 'bg-indigo-500/85 border-indigo-300 text-white'
+                : 'bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-indigo-400/70'
+            }`}
+          >
+            <Globe2 className="w-3 h-3 shrink-0" />
+            <span>{snap.globeMode ? '3D Globe' : 'Disk'}</span>
+          </button>
+
+          <button
+            type="button"
+            title="Flip disk upside down to inspect underside seabed relief & telecom cables"
+            onClick={(e) => {
+              onToggleFlip();
+              blurOnDone(e);
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              isFlipped
+                ? 'bg-cyan-600/85 border-cyan-300 text-white'
+                : 'bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-cyan-400/70'
+            }`}
+          >
+            <RefreshCw className="w-3 h-3 shrink-0" />
+            <span>Flip</span>
+          </button>
+
+          <button
+            type="button"
+            title="Overhead Top View"
+            onClick={(e) => {
+              onCameraPresetView('top');
+              blurOnDone(e);
+            }}
+            className="px-2 py-0.5 rounded-full border bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-sky-400/70 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Top
+          </button>
+
+          <button
+            type="button"
+            title="Tilted Horizon View"
+            onClick={(e) => {
+              onCameraPresetView('tilt');
+              blurOnDone(e);
+            }}
+            className="px-2 py-0.5 rounded-full border bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-sky-400/70 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Tilt
+          </button>
+
+          <span aria-hidden="true" className="w-px h-3.5 bg-slate-700/90 mx-0.5 shrink-0" />
+
+          {/* Fast Inspect Modes */}
+          <span className="hidden lg:inline-flex items-center gap-1 px-1 text-[9.5px] uppercase tracking-wider font-semibold text-slate-400 shrink-0">
+            <Layers className="w-3 h-3 text-emerald-300" />
             Inspect
           </span>
-          {INSPECTION_MODES.map((m) => {
+
+          {FAST_INSPECT_MODES.map((m) => {
             const active = snap.mode === m.id;
             return (
               <button
                 key={m.id}
                 type="button"
+                title={m.title}
                 onClick={(e) => {
-                  onSetMode(m.id);
+                  onToggleMode(m.id);
                   blurOnDone(e);
                 }}
-                className={`px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-2 py-0.5 rounded-full border font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   active
-                    ? m.id === 'magneticOnly'
-                      ? 'bg-sky-600/90 text-white border-sky-400'
-                      : m.id === 'weather'
-                        ? 'bg-cyan-600/90 text-white border-cyan-400'
-                        : m.id === 'lidarXray'
-                          ? 'bg-teal-600/90 text-white border-teal-400'
-                          : m.id === 'bathymetry'
-                            ? 'bg-indigo-600/90 text-white border-indigo-400'
-                            : 'bg-emerald-600/90 text-white border-emerald-400'
-                    : 'bg-slate-800/75 text-slate-300 border-slate-600/40 hover:text-white hover:border-slate-400'
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow'
+                    : 'bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-emerald-400/70 hover:text-white'
                 }`}
               >
                 {m.label}
@@ -429,279 +790,14 @@ export const MainInspectionBar: React.FC<MainInspectionBarProps> = ({
           })}
         </div>
 
-        {/* Row 3: Projection, Camera, Fast Altitude Views (Walk 0m / 1 km / Plane 10 km / ISS 400 km) + Place Select */}
-        <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1 border-t border-slate-400/15 w-full text-[11px]">
-          <button
-            type="button"
-            onClick={(e) => {
-              onToggleGlobe();
-              blurOnDone(e);
-            }}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-              snap.globeMode
-                ? 'bg-sky-600/90 text-white border-sky-400'
-                : 'bg-slate-800/80 text-slate-100 border-slate-600/50 hover:border-sky-400/60'
-            }`}
-          >
-            <Globe2 className="w-3 h-3" />
-            {snap.globeMode ? 'Disk' : 'Glober'}
-          </button>
-
-          <button
-            type="button"
-            disabled={snap.globeMode}
-            onClick={(e) => {
-              onToggleFlip();
-              blurOnDone(e);
-            }}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium whitespace-nowrap transition-colors ${
-              snap.globeMode
-                ? 'bg-slate-900/40 text-slate-600 border-slate-800 cursor-not-allowed'
-                : snap.flipped
-                  ? 'bg-purple-700/80 text-white border-purple-400 cursor-pointer'
-                  : 'bg-slate-800/80 text-slate-200 border-slate-600/50 hover:border-purple-400/60 cursor-pointer'
-            }`}
-          >
-            <RefreshCw className="w-3 h-3" />
-            Flip
-          </button>
-
-          {snap.globeMode && (
-            <>
-              <button
-                type="button"
-                onClick={(e) => {
-                  onGlobeBodyView('moon');
-                  blurOnDone(e);
-                }}
-                className="px-2 py-0.5 bg-slate-800/80 text-slate-200 border border-slate-600/50 rounded-md hover:border-sky-400/60 cursor-pointer whitespace-nowrap"
-              >
-                Moon
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  onGlobeBodyView('sun');
-                  blurOnDone(e);
-                }}
-                className="px-2 py-0.5 bg-slate-800/80 text-slate-200 border border-slate-600/50 rounded-md hover:border-amber-400/60 cursor-pointer whitespace-nowrap"
-              >
-                Sun
-              </button>
-            </>
-          )}
-
-          {(['top', 'tilt', 'edge'] as const).map((v) => (
-            <button
-              key={v}
-              type="button"
-              onClick={(e) => {
-                onCameraPresetView(v);
-                blurOnDone(e);
-              }}
-              className="px-2 py-0.5 bg-slate-800/75 text-slate-200 border border-slate-600/40 rounded-md hover:border-slate-400 capitalize cursor-pointer whitespace-nowrap"
-            >
-              {v}
-            </button>
-          ))}
-
-          <button
-            type="button"
-            onClick={(e) => {
-              onToggleEyeView();
-              blurOnDone(e);
-            }}
-            className={`px-2 py-0.5 rounded-md border font-medium whitespace-nowrap cursor-pointer transition-colors ${
-              snap.eyeView
-                ? 'bg-emerald-600 text-white border-emerald-400'
-                : 'bg-slate-800/75 text-slate-200 border-slate-600/40 hover:border-emerald-400/60'
-            }`}
-          >
-            {snap.eyeView ? 'Orbit' : 'Eye View'}
-          </button>
-
-          {/* Fast Eye-View Altitude Presets + Ground HD */}
-          <div className="inline-flex flex-wrap items-center gap-0.5 p-0.5 bg-slate-900/90 border border-slate-700/60 rounded-md">
-            {EYE_ALT_PRESETS.map((p) => {
-              const active =
-                p.id === 'localDetail'
-                  ? snap.localGround.active
-                  : !snap.localGround.active &&
-                    snap.eyeView &&
-                    Math.abs(snap.agl - p.agl) < (p.agl >= 10000 ? 1500 : 120);
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  title={p.title}
-                  onClick={(e) => {
-                    onSelectEyeAltitudePreset(p.id);
-                    blurOnDone(e);
-                  }}
-                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                    active
-                      ? p.id === 'localDetail'
-                        ? 'bg-emerald-500 text-slate-950 font-semibold'
-                        : 'bg-amber-500/90 text-slate-950 font-semibold'
-                      : p.id === 'localDetail'
-                        ? 'text-emerald-300 hover:text-white hover:bg-emerald-900/50'
-                        : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
-                  }`}
-                >
-                  {p.id === 'localDetail' && <Mountain className="w-3 h-3" />}
-                  {p.id === 'ground' && <Footprints className="w-3 h-3" />}
-                  {p.id === 'lighthouse' && <Navigation className="w-3 h-3" />}
-                  {p.id === 'airliner' && <Plane className="w-3 h-3" />}
-                  {p.id === 'iss' && <Orbit className="w-3 h-3" />}
-                  <span>{p.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            title="Toggle 10 Commercial Routes & Cockpit Flight View"
-            onClick={(e) => {
-              onToggleFlightHud();
-              blurOnDone(e);
-            }}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium whitespace-nowrap cursor-pointer transition-colors ${
-              flightHudOpen || snap.layers.flightRoutes || snap.flight.cockpitView
-                ? 'bg-sky-600/90 text-white border-sky-400'
-                : 'bg-slate-800/75 text-sky-200 border-sky-500/40 hover:border-sky-400'
-            }`}
-          >
-            <Plane className="w-3 h-3" />
-            {snap.flight.cockpitView ? 'Cockpit' : 'Flights'}
-          </button>
-
-          <button
-            type="button"
-            title="Toggle World-Record Yacht Routes & Bow Ride"
-            onClick={(e) => {
-              onToggleYachtHud();
-              blurOnDone(e);
-            }}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium whitespace-nowrap cursor-pointer transition-colors ${
-              yachtHudOpen || snap.layers.yachtRoutes || snap.yacht.bowView
-                ? 'bg-teal-600/90 text-white border-teal-400'
-                : 'bg-slate-800/75 text-teal-200 border-teal-500/40 hover:border-teal-400'
-            }`}
-          >
-            <Anchor className="w-3 h-3" />
-            {snap.yacht.bowView ? 'Bow Ride' : 'Yachts'}
-          </button>
-
-          <button
-            type="button"
-            title="Toggle Live Global Weather & 3D Clouds Panel"
-            onClick={(e) => {
-              onToggleWeatherPanel();
-              blurOnDone(e);
-            }}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium whitespace-nowrap cursor-pointer transition-colors ${
-              weatherPanelOpen || snap.layers.weatherClouds || snap.mode === 'weather'
-                ? 'bg-cyan-600/90 text-white border-cyan-400'
-                : 'bg-slate-800/75 text-cyan-200 border-cyan-500/40 hover:border-cyan-400'
-            }`}
-          >
-            <Cloud className="w-3 h-3" />
-            Weather
-          </button>
-
-          <PWAInstallButton compact />
-
-          <label htmlFor="main-place-select" className="sr-only">
-            Go to City, LiDAR Site, Peak, or Trench
-          </label>
-          <select
-            id="main-place-select"
-            value=""
-            onChange={(e) => {
-              if (e.target.value) {
-                onSelectPlace(e.target.value);
-                e.currentTarget.value = '';
-              }
-              e.currentTarget.blur();
-            }}
-            className="max-w-[220px] bg-slate-900/95 text-slate-100 border border-slate-600/50 rounded-md px-2 py-0.5 text-[11px] focus:outline-none focus:border-amber-400 cursor-pointer truncate"
-          >
-            <option value="" disabled>
-              Go to city, LiDAR site, peak, trench…
-            </option>
-            <optgroup label="Archaeological Sites (LiDAR)">
-              {LIDAR_ARCHAEOLOGY_SITES.map((site) => (
-                <option key={site.id} value={site.id}>
-                  ❖ {site.name} ({site.surveyYear})
-                </option>
-              ))}
-            </optgroup>
-            {(
-              Object.entries(CITIES_BY_CONTINENT) as Array<
-                [string, Array<[string, number, number]>]
-              >
-            ).map(([continent, cities]) => (
-              <optgroup
-                key={continent}
-                label={
-                  continent === 'Antarctica'
-                    ? 'Antarctica Stations & Domes'
-                    : `${continent} Cities`
-                }
-              >
-                {cities.map(([name]) => (
-                  <option key={`${continent}-${name}`} value={`city:${continent}:${name}`}>
-                    ● {name}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-            <optgroup label="Mountain Peaks">
-              {PEAKS.map(([name, , , alt]) => (
-                <option key={name} value={`pk:${name}`}>
-                  ▲ {name} ({alt.toLocaleString('en-US')} m)
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="Ocean Trenches (Auto-Flip)">
-              {TRENCHES.map(([name, , , alt]) => (
-                <option key={name} value={`tr:${name}`}>
-                  ▼ {name} ({alt.toLocaleString('en-US')} m)
-                </option>
-              ))}
-            </optgroup>
-          </select>
-        </div>
-
-        {/* Row 4 (Shown in Eye View or Ground Detail HD): Movement & Elevation Guidance */}
-        {(snap.eyeView || snap.localGround.active) && (
-          <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 pt-1 border-t border-amber-400/20 w-full text-[11px] text-amber-200/95">
-            <span className="font-semibold">
-              {snap.localGround.active
-                ? `Ground Detail HD (~${snap.localGround.resolutionM} m) · ${snap.localGround.features.length} local peaks, rivers & landmarks`
-                : isWalking
-                  ? `Lighthouse NPC ahead · Walking on terrain (${groundRounded.toLocaleString('en-US')} m)`
-                  : `Lighthouse NPC ahead · Flying ${formatAglDistance(snap.agl)} above ${groundRounded.toLocaleString('en-US')} m terrain`}
-            </span>
-            <span aria-hidden="true" className="text-slate-600">·</span>
-            <span className="text-slate-300">
-              {snap.localGround.active
-                ? 'Drag to look · WASD / Thumb Pad walk · R/F eye height · Tap badge to inspect'
-                : 'WASD / Arrow keys move NPC · Shift = 3× speed · Drag to look · Scroll to zoom'}
-            </span>
-          </div>
-        )}
+        {/* Center Ruler Readout when active */}
+        <RulerHud
+          ruler={snap.ruler}
+          onUndo={onUndoRuler}
+          onFinishPlacing={onFinishRulerPlacing}
+          onClear={onClearRuler}
+        />
       </div>
-
-      {/* Distance Ruler stacks cleanly right below so nothing ever overlaps */}
-      <RulerHud
-        ruler={snap.ruler}
-        onUndo={onUndoRuler}
-        onFinishPlacing={onFinishRulerPlacing}
-        onClear={onClearRuler}
-      />
-    </div>
+    </header>
   );
 };
-

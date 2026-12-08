@@ -1,19 +1,191 @@
 import React from 'react';
-import { Anchor, Compass, Plane } from 'lucide-react';
-import { FlightSnapshot, YachtSnapshot } from '../types/earth';
+import { Anchor, Compass, Orbit, Plane, Sun } from 'lucide-react';
+import { FlightSnapshot, IssSnapshot, YachtSnapshot } from '../types/earth';
 
 interface VehicleFrameOverlayProps {
   flight: FlightSnapshot;
   yacht: YachtSnapshot;
+  iss: IssSnapshot;
   globeMode: boolean;
 }
 
 export const VehicleFrameOverlay: React.FC<VehicleFrameOverlayProps> = ({
   flight,
   yacht,
+  iss,
   globeMode,
 }) => {
-  if (!flight.cockpitView && !yacht.bowView) return null;
+  if (!flight.cockpitView && !yacht.bowView && !iss.cockpitView) return null;
+
+  if (iss.cockpitView) {
+    const hdg = ((Math.round(iss.headingDeg) % 360) + 360) % 360;
+    const latStr = `${Math.abs(iss.curLat).toFixed(1)}°${iss.curLat >= 0 ? 'N' : 'S'}`;
+    const lonStr = `${Math.abs(iss.curLon).toFixed(1)}°${iss.curLon >= 0 ? 'E' : 'W'}`;
+    const anglesDeg = [0, 60, 120, 180, 240, 300];
+    const rInner = 172;
+    const rOuter = 384;
+    const cx = 800;
+    const cy = 450;
+
+    return (
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-10 overflow-hidden select-none"
+      >
+        <svg
+          viewBox="0 0 1600 900"
+          preserveAspectRatio="xMidYMid slice"
+          className="w-full h-full"
+        >
+          <defs>
+            <radialGradient id="cupolaHullGrad" cx="50%" cy="50%" r="72%">
+              <stop offset="56%" stopColor="#0f172a" stopOpacity="0.90" />
+              <stop offset="78%" stopColor="#070c16" stopOpacity="0.96" />
+              <stop offset="100%" stopColor="#02040a" stopOpacity="0.99" />
+            </radialGradient>
+            <linearGradient id="cupolaStrutGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#334155" stopOpacity="0.94" />
+              <stop offset="50%" stopColor="#1e293b" stopOpacity="0.95" />
+              <stop offset="100%" stopColor="#0f172a" stopOpacity="0.96" />
+            </linearGradient>
+          </defs>
+
+          {/* Outer module bulkhead masking around the large central circular Cupola aperture */}
+          <path
+            d={`M0,0 L1600,0 L1600,900 L0,900 Z
+               M${cx},${cy} m-${rOuter},0 a${rOuter},${rOuter} 0 1,0 ${rOuter * 2},0 a${rOuter},${rOuter} 0 1,0 -${rOuter * 2},0`}
+            fill="url(#cupolaHullGrad)"
+            fillRule="evenodd"
+          />
+
+          {/* 6 Radial Cupola Structural Ribs (6 trapezoidal outer windows around 1 unobstructed circular center window) */}
+          {anglesDeg.map((deg) => {
+            const rad = (deg * Math.PI) / 180;
+            const x1 = cx + Math.cos(rad) * rInner;
+            const y1 = cy + Math.sin(rad) * rInner;
+            const x2 = cx + Math.cos(rad) * (rOuter + 8);
+            const y2 = cy + Math.sin(rad) * (rOuter + 8);
+            return (
+              <g key={deg}>
+                <line
+                  x1={x1}
+                  y1={y1}
+                  x2={x2}
+                  y2={y2}
+                  stroke="#0b1120"
+                  strokeWidth="22"
+                  strokeLinecap="round"
+                  opacity="0.94"
+                />
+                <line
+                  x1={x1}
+                  y1={y1}
+                  x2={x2}
+                  y2={y2}
+                  stroke="#475569"
+                  strokeWidth="3"
+                  opacity="0.72"
+                />
+              </g>
+            );
+          })}
+
+          {/* Inner circular Nadir Window Ring (keeps center glass completely open) */}
+          <circle
+            cx={cx}
+            cy={cy}
+            r={rInner}
+            fill="none"
+            stroke="url(#cupolaStrutGrad)"
+            strokeWidth="18"
+            opacity="0.92"
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={rInner - 9}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="1.4"
+            opacity="0.48"
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={rInner + 9}
+            fill="none"
+            stroke="#64748b"
+            strokeWidth="1.6"
+            opacity="0.6"
+          />
+
+          {/* Outer Cupola Pressure Bezel + Structural Rivet Ring */}
+          <circle
+            cx={cx}
+            cy={cy}
+            r={rOuter}
+            fill="none"
+            stroke="#1e293b"
+            strokeWidth="28"
+            opacity="0.96"
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={rOuter - 14}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="1.6"
+            opacity="0.45"
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={rOuter + 6}
+            fill="none"
+            stroke="#94a3b8"
+            strokeWidth="2"
+            strokeDasharray="3 28"
+            opacity="0.55"
+          />
+
+          {/* Subtle Cupola Optical Nadir Reticle (subtle outer ticks only, center clear) */}
+          <g stroke="#22d3ee" strokeWidth="1.3" opacity="0.32" fill="none">
+            <line x1={cx - 48} y1={cy} x2={cx - 26} y2={cy} />
+            <line x1={cx + 26} y1={cy} x2={cx + 48} y2={cy} />
+            <line x1={cx} y1={cy - 48} x2={cx} y2={cy - 26} />
+            <line x1={cx} y1={cy + 26} x2={cx} y2={cy + 48} />
+          </g>
+        </svg>
+
+        {/* Bottom ISS Cupola Telemetry Readout */}
+        <div className="fixed bottom-[64px] md:bottom-4 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-3 px-3.5 py-1 rounded-lg bg-[#040914]/92 border border-cyan-400/45 text-[11px] font-mono-tabular text-cyan-100 shadow-lg">
+          <span className="inline-flex items-center gap-1 text-cyan-300 font-semibold font-sans">
+            <Orbit className="w-3.5 h-3.5" />
+            ISS CUPOLA · {globeMode ? '3D GLOBER' : 'FLAT DISK'}
+          </span>
+          <span className="text-slate-500">|</span>
+          <span>
+            ALT <strong className="text-cyan-200">{iss.altKm} km</strong>
+          </span>
+          <span>
+            VEL <strong className="text-emerald-300">{iss.speedKmh.toLocaleString('en-US')} km/h</strong>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Compass className="w-3 h-3 text-amber-300" />
+            <strong className="text-amber-300">{String(hdg).padStart(3, '0')}°</strong>
+          </span>
+          <span className="hidden sm:inline text-slate-200">
+            {latStr}, {lonStr}
+          </span>
+          <span className="hidden md:inline-flex items-center gap-1 text-slate-300">
+            <Sun className={`w-3 h-3 ${iss.isDaylit ? 'text-amber-300' : 'text-slate-500'}`} />
+            {iss.isDaylit ? 'Sunlit' : 'Orbital Night'} · Orbit #{iss.orbitCount}
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   if (flight.cockpitView) {
     const hdg = ((Math.round(flight.headingDeg) % 360) + 360) % 360;

@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Anchor,
-  ChevronDown,
+  Cable,
+  ChevronLeft,
   ChevronRight,
   Cloud,
   Compass,
   Eye,
   Flame,
   Footprints,
+  Gamepad2,
   Globe2,
   Grid3x3,
   Layers,
@@ -16,7 +18,7 @@ import {
   MapPin,
   Moon,
   Mountain,
-  Navigation,
+  Move,
   Orbit,
   Pause,
   Plane,
@@ -29,10 +31,12 @@ import {
   Sun,
   Trash2,
   Undo2,
+  Video,
   X,
 } from 'lucide-react';
 import { WIREFRAME_COLOR_SWATCHES } from '../engine/astronomy';
 import { HISTORICAL_MAPS } from '../engine/historicalMaps';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
 import {
   CernMagneticMode,
   ContextMenuState,
@@ -46,6 +50,7 @@ import {
   TerrainMode,
   WasdTarget,
 } from '../types/earth';
+import { LighthouseIcon } from './LighthouseIcon';
 import { CelestialMotionKind } from './SunTravelBar';
 
 interface ContextMenuProps {
@@ -53,10 +58,13 @@ interface ContextMenuProps {
   snap: EngineSnapshot;
   drawerOpen: boolean;
   mainBarVisible: boolean;
+  rightDockOpen: boolean;
   sunBarVisible: boolean;
   flightHudOpen: boolean;
   yachtHudOpen: boolean;
   weatherPanelOpen: boolean;
+  issHudOpen: boolean;
+  mobilePadOpen: boolean;
   onClose: () => void;
   onMoveLighthouse: (u: number, v: number) => void;
   onStartRuler: (lat: number, lon: number, alt: number) => void;
@@ -64,8 +72,10 @@ interface ContextMenuProps {
   onAddWaypoint: (lat: number, lon: number, alt: number) => void;
   onUndoWaypoint: () => void;
   onClearRuler: () => void;
-  onSetMode: (mode: TerrainMode) => void;
+  onToggleMode: (mode: TerrainMode) => void;
   onSetExaggeration: (v: number) => void;
+  onSetBandStep: (v: number) => void;
+  onSetMeshDetail: (d: number) => void;
   onSetWireframeColor: (hex: string) => void;
   onSetMagnetismEnabled: (enabled: boolean) => void;
   onSetMagneticPreset: (preset: MagneticPresetId) => void;
@@ -79,11 +89,12 @@ interface ContextMenuProps {
   onSetHistoryMap: (id: HistoricalMapId) => void;
   onSetHistoryMapOpacity: (opacity: number) => void;
   onSetLayer: <K extends keyof LayerToggles>(key: K, val: LayerToggles[K]) => void;
+  onSetSubseaCableOptions: (opts: { seabedMode?: boolean; showPulses?: boolean }) => void;
   onZoomStep: (factor: number) => void;
   onRotateStep: (deltaDeg: number) => void;
   onCameraPresetView: (v: 'top' | 'tilt' | 'edge') => void;
   onToggleEyeView: () => void;
-  onSelectEyeAltitudePreset: (preset: EyeAltitudePreset) => void;
+  onToggleEyeAltitudePreset: (preset: EyeAltitudePreset) => void;
   onSetWasdTarget: (target: WasdTarget) => void;
   onSetAgl: (agl: number) => void;
   onSetFlipAxis: (axis: FlipAxis) => void;
@@ -95,6 +106,7 @@ interface ContextMenuProps {
   onToggleFlip: () => void;
   onToggleGlobe: () => void;
   onToggleMainBar: () => void;
+  onToggleRightDock: () => void;
   onToggleDrawer: () => void;
   onToggleSunBar: () => void;
   onToggleFlightHud: () => void;
@@ -102,19 +114,27 @@ interface ContextMenuProps {
   onToggleYachtHud: () => void;
   onToggleBowView: () => void;
   onToggleWeatherPanel: () => void;
+  onToggleIssHud: () => void;
+  onToggleIssCupola: () => void;
+  onToggleMobilePad: () => void;
+  onOpenImpressum: () => void;
   onFocusRingOfFire: () => void;
+  onInspectBottomCables: () => void;
+  onToggleRuler: () => void;
 }
 
-type BoxSectionKey =
-  | 'eyeCamera'
-  | 'modes'
-  | 'liveOverlays'
+type FlyoutKey =
+  | 'inspect'
+  | 'viewpoint'
+  | 'craft'
+  | 'sun'
   | 'magnetism'
   | 'surface'
-  | 'celestialLabels';
+  | 'panels';
 
 const INSPECTION_MODES: Array<{ id: TerrainMode; label: string }> = [
   { id: 'terrain', label: 'Terrain' },
+  { id: 'seasons', label: 'Seasons (Snow/Melt)' },
   { id: 'weather', label: 'Weather & Clouds' },
   { id: 'lidarXray', label: 'LiDAR X-Ray' },
   { id: 'bathymetry', label: 'Sea Depths' },
@@ -130,10 +150,10 @@ const EYE_ALT_PRESETS: Array<{
   title: string;
   agl: number;
 }> = [
-  { id: 'localDetail', label: 'HD Ground', title: 'Most Detailed Ground View (~28 m Terrain, Rivers & Offline)', agl: 28 },
+  { id: 'localDetail', label: 'HD 28m', title: 'Most Detailed Ground View (~28 m Terrain & Rivers)', agl: 28 },
   { id: 'ground', label: 'Walk 0m', title: 'Ground Walk (0 m AGL)', agl: 0 },
-  { id: 'lighthouse', label: '1 km', title: 'Lighthouse View (1,000 m AGL)', agl: 1000 },
-  { id: 'airliner', label: '10 km', title: 'Airliner Cruise View (10 km AGL)', agl: 10000 },
+  { id: 'lighthouse', label: '1 km', title: 'Lighthouse Height (1,000 m AGL)', agl: 1000 },
+  { id: 'airliner', label: '10 km', title: 'Plane View (10 km AGL)', agl: 10000 },
   { id: 'iss', label: 'ISS 400k', title: 'ISS Orbital View (400 km AGL)', agl: 400000 },
 ];
 
@@ -141,12 +161,14 @@ const LIVE_OVERLAY_LAYERS: Array<[keyof LayerToggles, string]> = [
   ['flightRoutes', 'Flight Routes & Planes'],
   ['yachtRoutes', 'World-Record Yachts'],
   ['weatherClouds', 'Live Weather & Clouds'],
-  ['disasters', 'Quakes, Volcanoes & Ring of Fire'],
+  ['issOrbit', 'ISS Orbit & Trail'],
+  ['subseaCables', 'Subsea Telecom Cables'],
+  ['disasters', 'Quakes & Volcanoes'],
 ];
 
 const MAGNETISM_CHECKBOX_LAYERS: Array<[keyof LayerToggles, string]> = [
-  ['magDots', 'Magnetic Moving Dots'],
-  ['magLines', 'Magnetic Field Lines'],
+  ['magDots', 'Moving Pole Dots'],
+  ['magLines', 'Field Lines'],
   ['magRings', 'Ring Magnet Sources'],
   ['aurora', 'Arctic Northern Lights'],
   ['seaDots', 'Sea Depth Dots'],
@@ -158,8 +180,8 @@ const MAG_PRESETS: Array<{ id: MagneticPresetId; label: string }> = [
   { id: 'equatorRing', label: '1 Equator' },
   { id: 'fourPoleDielectric', label: '4×90° Funnel' },
   { id: 'planeOfInertia', label: 'Big Apple' },
-  { id: 'birkelandHelix', label: 'Birkeland Helix' },
-  { id: 'doubleTorusCell', label: 'Ferrocell 8-Lobe' },
+  { id: 'birkelandHelix', label: 'Birkeland' },
+  { id: 'doubleTorusCell', label: 'Ferrocell' },
 ];
 
 const SURFACE_LAYERS: Array<[keyof LayerToggles, string]> = [
@@ -167,21 +189,21 @@ const SURFACE_LAYERS: Array<[keyof LayerToggles, string]> = [
   ['flatOceans', 'Flat Oceans'],
   ['seasonalSnow', 'Seasonal Snow'],
   ['graticule', 'Lat / Lon Grid'],
-  ['dayNight', 'Day / Night Terminator'],
-  ['altitudeSlice', 'Altitude Plane Slice'],
-  ['faceted', 'Faceted Low-Poly Mesh'],
+  ['dayNight', 'Day / Night'],
+  ['altitudeSlice', 'Altitude Slice'],
+  ['faceted', 'Faceted Mesh'],
 ];
 
 const LABELS_AND_OPTICS_LAYERS: Array<[keyof LayerToggles, string]> = [
-  ['sunTrack', 'Sun Yearly Analemma'],
-  ['coffeeCup', 'Coffee Cup Caustic'],
-  ['secondSunCusp', '2nd Sun Caustic Cusp'],
-  ['cityLabels', 'City Labels'],
-  ['lidarLabels', 'LiDAR Arch Sites'],
-  ['peakLabels', 'Mountain Peak Labels'],
-  ['trenchLabels', 'Ocean Trench Labels'],
-  ['geoLabels', 'Continent & Region Names'],
-  ['legend', 'Dynamic Elevation Legend'],
+  ['sunTrack', 'Sun Analemma'],
+  ['coffeeCup', 'Coffee Cup'],
+  ['secondSunCusp', '2nd Sun Cusp'],
+  ['cityLabels', 'Cities'],
+  ['lidarLabels', 'LiDAR Sites'],
+  ['peakLabels', 'Peaks'],
+  ['trenchLabels', 'Trenches'],
+  ['geoLabels', 'Regions'],
+  ['legend', 'Legend'],
 ];
 
 function formatAglReadout(agl: number): string {
@@ -193,15 +215,28 @@ function formatAglReadout(agl: number): string {
   return `${Math.round(agl).toLocaleString('en-US')} m`;
 }
 
+const FLYOUT_TITLES: Record<FlyoutKey, string> = {
+  inspect: 'Inspect Modes & Mesh',
+  viewpoint: 'Viewpoint · Globe & Travel',
+  craft: 'Flights, Yachts, Wx, Cables & ISS',
+  sun: 'Sun Travel & Celestial Optics',
+  magnetism: 'Magnetism, Aurora & CERN',
+  surface: 'Wireframe, Surface & Maps',
+  panels: 'Side Panes & HUD Windows',
+};
+
 export const ContextMenu: React.FC<ContextMenuProps> = ({
   menu,
   snap,
   drawerOpen,
   mainBarVisible,
+  rightDockOpen,
   sunBarVisible,
   flightHudOpen,
   yachtHudOpen,
   weatherPanelOpen,
+  issHudOpen,
+  mobilePadOpen,
   onClose,
   onMoveLighthouse,
   onStartRuler,
@@ -209,8 +244,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onAddWaypoint,
   onUndoWaypoint,
   onClearRuler,
-  onSetMode,
+  onToggleMode,
   onSetExaggeration,
+  onSetBandStep,
+  onSetMeshDetail,
   onSetWireframeColor,
   onSetMagnetismEnabled,
   onSetMagneticPreset,
@@ -224,11 +261,12 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onSetHistoryMap,
   onSetHistoryMapOpacity,
   onSetLayer,
+  onSetSubseaCableOptions,
   onZoomStep,
   onRotateStep,
   onCameraPresetView,
   onToggleEyeView,
-  onSelectEyeAltitudePreset,
+  onToggleEyeAltitudePreset,
   onSetWasdTarget,
   onSetAgl,
   onSetFlipAxis,
@@ -240,6 +278,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onToggleFlip,
   onToggleGlobe,
   onToggleMainBar,
+  onToggleRightDock,
   onToggleDrawer,
   onToggleSunBar,
   onToggleFlightHud,
@@ -247,32 +286,43 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onToggleYachtHud,
   onToggleBowView,
   onToggleWeatherPanel,
+  onToggleIssHud,
+  onToggleIssCupola,
+  onToggleMobilePad,
+  onOpenImpressum,
   onFocusRingOfFire,
+  onInspectBottomCables,
+  onToggleRuler,
 }) => {
-  const ref = useRef<HTMLDivElement>(null);
-  const [openBoxes, setOpenBoxes] = useState<Record<BoxSectionKey, boolean>>({
-    eyeCamera: false,
-    modes: false,
-    liveOverlays: false,
-    magnetism: false,
-    surface: false,
-    celestialLabels: false,
-  });
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [activeFlyout, setActiveFlyout] = useState<FlyoutKey | null>(null);
   const [wirePaletteOpen, setWirePaletteOpen] = useState(false);
 
-  const toggleBox = (key: BoxSectionKey) => {
-    setOpenBoxes((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
+  const { setPanelRef, dragStyle, isDragging, resetPosition, dragHandleProps } =
+    useDraggablePanel({ disabled: !menu.open });
+
+  // Reset drag & flyout state on open position change
+  useEffect(() => {
+    if (menu.open) {
+      resetPosition();
+    } else {
+      setActiveFlyout(null);
+      setWirePaletteOpen(false);
+    }
+  }, [menu.open, menu.x, menu.y, resetPosition]);
 
   useEffect(() => {
     if (!menu.open) return;
     const handleOutside = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         onClose();
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (activeFlyout) setActiveFlyout(null);
+        else onClose();
+      }
     };
     window.addEventListener('pointerdown', handleOutside);
     window.addEventListener('keydown', handleEsc);
@@ -280,38 +330,33 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
       window.removeEventListener('pointerdown', handleOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [menu.open, onClose]);
+  }, [menu.open, activeFlyout, onClose]);
 
   if (!menu.open) return null;
 
-  const menuW = typeof window !== 'undefined' ? Math.min(332, window.innerWidth - 20) : 332;
-  const menuH = typeof window !== 'undefined' ? Math.min(640, window.innerHeight - 20) : 640;
-  const left = typeof window !== 'undefined' ? Math.min(menu.x, window.innerWidth - menuW - 10) : menu.x;
-  const top = typeof window !== 'undefined' ? Math.min(menu.y, Math.max(10, window.innerHeight - menuH - 10)) : menu.y;
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
+  const isMobile = vw < 640;
+
+  const menuW = Math.min(266, vw - 20);
+  const menuH = Math.min(540, vh - 20);
+  const menuLeft = Math.max(10, Math.min(menu.x, vw - menuW - 10));
+  const menuTop = Math.max(10, Math.min(menu.y, Math.max(10, vh - menuH - 10)));
+
+  const flyoutW = 276;
+  const canOpenRight = menuLeft + menuW + 8 + flyoutW <= vw - 10;
+  const flyoutLeft = canOpenRight
+    ? menuLeft + menuW + 8
+    : Math.max(10, menuLeft - flyoutW - 8);
+  const flyoutTop = Math.max(10, Math.min(menuTop, Math.max(10, vh - 480)));
 
   const activeModeLabel = INSPECTION_MODES.find((m) => m.id === snap.mode)?.label ?? snap.mode;
   const isPaused = snap.speedValue === '0';
   const isPlayingForward = !isPaused && snap.timeDir > 0;
   const isPlayingReverse = !isPaused && snap.timeDir < 0;
 
-  const renderBoxArrowBtn = (key: BoxSectionKey, label: string, badge?: string) => {
-    const isOpen = openBoxes[key];
-    return (
-      <button
-        type="button"
-        aria-expanded={isOpen}
-        onClick={() => toggleBox(key)}
-        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-600/60 hover:border-sky-400 text-[10.5px] text-slate-200 cursor-pointer shrink-0 transition-colors"
-      >
-        {badge && <span className="font-mono-tabular text-sky-300">{badge}</span>}
-        <span className="text-slate-300">{label}</span>
-        {isOpen ? (
-          <ChevronDown className="w-3 h-3 text-sky-300" />
-        ) : (
-          <ChevronRight className="w-3 h-3 text-slate-300" />
-        )}
-      </button>
-    );
+  const toggleFlyout = (key: FlyoutKey) => {
+    setActiveFlyout((prev) => (prev === key ? null : key));
   };
 
   const renderCheckboxGrid = (list: Array<[keyof LayerToggles, string]>, cols: 1 | 2 = 1) => (
@@ -319,7 +364,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
       {list.map(([k, lbl]) => (
         <label
           key={k}
-          className="flex items-center gap-2 px-2 py-1 rounded bg-slate-900/60 hover:bg-slate-800/90 border border-slate-700/40 cursor-pointer select-none min-w-0"
+          className="flex items-center gap-2 px-2 py-1 rounded bg-slate-900/65 hover:bg-slate-800/90 border border-slate-700/45 cursor-pointer select-none min-w-0"
         >
           <input
             type="checkbox"
@@ -339,830 +384,1179 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     </div>
   );
 
-  return (
-    <div
-      ref={ref}
-      style={{ left: Math.max(10, left), top: Math.max(10, top), width: menuW }}
-      className="fixed z-40 max-h-[calc(100vh-20px)] overflow-y-auto drawer-scroll bg-[#0a1120]/90 backdrop-blur-md border border-slate-400/25 rounded-xl shadow-2xl text-xs text-slate-200 pointer-events-auto"
-      onContextMenu={(e) => e.preventDefault()}
-    >
-      {/* Sticky Header with Red X strictly in the Upper-Right Corner */}
-      <div className="sticky top-0 z-10 bg-[#0a1120]/95 backdrop-blur-md border-b border-slate-400/20 px-3 py-2 pr-9">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-semibold text-slate-100 inline-flex items-center gap-1.5">
-            <Compass className="w-3.5 h-3.5 text-amber-300" />
-            Map Options
-          </span>
-          <span className="font-mono-tabular text-[10.5px] text-slate-400 truncate">
-            {menu.hitValid
-              ? `${menu.lat.toFixed(1)}°, ${menu.lon.toFixed(1)}° · ${Math.round(menu.alt)}m`
-              : 'Space View'}
-          </span>
-        </div>
-        <button
-          type="button"
-          title="Close Menu"
-          aria-label="Close Context Menu"
-          onClick={onClose}
-          className="absolute top-2 right-2 p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
-        >
-          <X className="w-3 h-3" />
-        </button>
-      </div>
-
-      <div className="p-2 space-y-2">
-        {/* Point Actions Box (Right-click on Earth surface) */}
-        {(menu.hitValid || snap.ruler.points.length > 0) && (
-          <div className="rounded-lg bg-slate-800/55 border border-slate-700/60 p-1.5 space-y-1">
-            {menu.hitValid && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onMoveLighthouse(menu.u, menu.v);
-                    onClose();
-                  }}
-                  className="w-full flex items-center gap-2 px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-left text-amber-200 font-medium cursor-pointer"
-                >
-                  <MapPin className="w-3.5 h-3.5 shrink-0" />
-                  Set Lighthouse NPC Here
-                </button>
-                <div className="grid grid-cols-2 gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onMeasureFromLighthouse(menu.lat, menu.lon, menu.alt);
-                      onClose();
-                    }}
-                    className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/30 text-teal-200 text-[10.5px] cursor-pointer"
-                  >
-                    <Ruler className="w-3 h-3 shrink-0" />
-                    From NPC
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (snap.ruler.points.length > 0) {
-                        onAddWaypoint(menu.lat, menu.lon, menu.alt);
-                      } else {
-                        onStartRuler(menu.lat, menu.lon, menu.alt);
-                      }
-                      onClose();
-                    }}
-                    className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/30 text-teal-200 text-[10.5px] cursor-pointer"
-                  >
-                    <Ruler className="w-3 h-3 shrink-0" />
-                    {snap.ruler.points.length > 0 ? '+ Waypoint' : 'Start Ruler'}
-                  </button>
-                </div>
-              </>
-            )}
-            {snap.ruler.points.length > 0 && (
-              <div className="grid grid-cols-2 gap-1 pt-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUndoWaypoint();
-                    onClose();
-                  }}
-                  className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-slate-900/75 hover:bg-slate-700 border border-slate-600/50 text-slate-200 text-[10.5px] cursor-pointer"
-                >
-                  <Undo2 className="w-3 h-3" />
-                  Undo Point
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClearRuler();
-                    onClose();
-                  }}
-                  className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-rose-200 text-[10.5px] cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  Clear Ruler
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Box 1: Eye View, Camera & Altitude Views */}
-        <div className="rounded-lg bg-slate-800/55 border border-slate-700/60 p-2 space-y-1.5">
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <button
-                type="button"
-                onClick={onToggleEyeView}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold border cursor-pointer ${
-                  snap.eyeView
-                    ? 'bg-emerald-600/90 text-white border-emerald-400'
-                    : 'bg-slate-900/80 text-slate-200 border-slate-600/50 hover:border-emerald-400/60'
-                }`}
-              >
-                <Eye className="w-3 h-3" />
-                {snap.eyeView ? 'Eye View: On' : 'Eye View'}
-              </button>
-              <button
-                type="button"
-                onClick={onToggleGlobe}
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium border cursor-pointer ${
-                  snap.globeMode
-                    ? 'bg-sky-600/85 text-white border-sky-400'
-                    : 'bg-slate-900/80 text-slate-200 border-slate-600/50 hover:border-sky-400/60'
-                }`}
-              >
-                <Globe2 className="w-3 h-3" />
-                {snap.globeMode ? '3D Globe' : 'Disk'}
-              </button>
-            </div>
-            {renderBoxArrowBtn('eyeCamera', 'Options')}
-          </div>
-
-          {/* Fast Eye Altitude & HD Ground Presets */}
-          <div className="grid grid-cols-5 gap-1">
-            {EYE_ALT_PRESETS.map((p) => {
-              const active =
-                p.id === 'localDetail'
-                  ? snap.localGround.active
-                  : !snap.localGround.active &&
-                    snap.eyeView &&
-                    Math.abs(snap.agl - p.agl) < (p.agl >= 10000 ? 1500 : 120);
+  const renderFlyoutBody = (key: FlyoutKey) => {
+    if (key === 'inspect') {
+      return (
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-1">
+            {INSPECTION_MODES.map((m) => {
+              const active = snap.mode === m.id;
               return (
                 <button
-                  key={p.id}
+                  key={m.id}
                   type="button"
-                  title={p.title}
-                  onClick={() => onSelectEyeAltitudePreset(p.id)}
-                  className={`inline-flex items-center justify-center gap-0.5 px-1 py-1 rounded text-[9.5px] font-medium border cursor-pointer ${
+                  aria-pressed={active}
+                  onClick={() => onToggleMode(m.id)}
+                  className={`px-2 py-1.5 rounded text-[10.5px] text-left border cursor-pointer transition-colors ${
                     active
-                      ? p.id === 'localDetail'
-                        ? 'bg-emerald-500 text-slate-950 border-emerald-300 font-semibold'
-                        : 'bg-amber-500 text-slate-950 border-amber-300 font-semibold'
-                      : 'bg-slate-900/70 text-slate-200 border-slate-700/60 hover:border-amber-400/60'
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300 font-semibold'
+                      : 'bg-slate-900/75 text-slate-200 border-slate-700/60 hover:border-emerald-400/60'
                   }`}
                 >
-                  {p.id === 'localDetail' && <Mountain className="w-2.5 h-2.5 shrink-0" />}
-                  {p.id === 'ground' && <Footprints className="w-2.5 h-2.5 shrink-0" />}
-                  {p.id === 'lighthouse' && <Navigation className="w-2.5 h-2.5 shrink-0" />}
-                  {p.id === 'airliner' && <Plane className="w-2.5 h-2.5 shrink-0" />}
-                  {p.id === 'iss' && <Orbit className="w-2.5 h-2.5 shrink-0" />}
-                  <span className="truncate">{p.label}</span>
+                  {m.label}
                 </button>
               );
             })}
           </div>
 
-          {openBoxes.eyeCamera && (
-            <div
-              className="pt-1.5 border-t border-slate-700/60 space-y-1.5"
-              onPointerDown={(e) => e.stopPropagation()}
-            >
-              {/* WASD Target */}
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="text-[10.5px] text-slate-300">WASD Target</span>
-                <div className="inline-flex rounded bg-slate-900/90 border border-slate-700/60 p-0.5 gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() => onSetWasdTarget('lighthouse')}
-                    className={`px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
-                      snap.wasdTarget === 'lighthouse'
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Lighthouse NPC
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onSetWasdTarget('map')}
-                    className={`px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
-                      snap.wasdTarget === 'map'
-                        ? 'bg-sky-500 text-slate-950 font-semibold'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Map Pan
-                  </button>
-                </div>
-              </div>
+          {/* Wireframe Mesh Box + Minimal Color Square */}
+          <div className="rounded-lg bg-slate-900/75 border border-slate-700/60 p-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                aria-pressed={snap.layers.wireframe}
+                onClick={() => onSetLayer('wireframe', !snap.layers.wireframe)}
+                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[10.5px] font-medium cursor-pointer ${
+                  snap.layers.wireframe
+                    ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+                    : 'bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+              >
+                <Grid3x3 className="w-3 h-3" />
+                Wireframe {snap.layers.wireframe ? 'On' : 'Off'}
+              </button>
 
-              {/* Lighthouse Eye Height Slider */}
-              <div className="px-2 py-1 rounded bg-slate-900/65 border border-slate-700/50">
-                <div className="flex justify-between text-[10.5px] text-slate-300">
-                  <span>Lighthouse Eye Height</span>
-                  <span className="font-mono-tabular text-amber-300">{formatAglReadout(snap.agl)}</span>
-                </div>
+              <button
+                type="button"
+                aria-expanded={wirePaletteOpen}
+                onClick={() => setWirePaletteOpen((p) => !p)}
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-slate-800 border border-slate-600/60 hover:border-sky-400 cursor-pointer"
+              >
+                <span
+                  className="w-3.5 h-3.5 rounded-sm border border-slate-400/70 inline-block"
+                  style={{ backgroundColor: snap.wireframeColor }}
+                />
+                <ChevronRight
+                  className={`w-3 h-3 text-slate-300 transition-transform ${
+                    wirePaletteOpen ? 'rotate-90' : ''
+                  }`}
+                />
+              </button>
+            </div>
+
+            {wirePaletteOpen && (
+              <div className="grid grid-cols-5 gap-1 p-1.5 rounded bg-slate-950/90 border border-slate-700/60">
+                {WIREFRAME_COLOR_SWATCHES.map((sw) => {
+                  const selected = snap.wireframeColor.toLowerCase() === sw.hex.toLowerCase();
+                  return (
+                    <button
+                      key={sw.hex}
+                      type="button"
+                      title={sw.label}
+                      onClick={() => {
+                        if (!snap.layers.wireframe) onSetLayer('wireframe', true);
+                        onSetWireframeColor(sw.hex);
+                      }}
+                      style={{ backgroundColor: sw.hex }}
+                      className={`h-5 rounded border cursor-pointer ${
+                        selected ? 'border-sky-300 ring-1 ring-sky-300' : 'border-slate-700'
+                      }`}
+                    />
+                  );
+                })}
                 <input
-                  type="range"
-                  aria-label="Context menu Lighthouse eye height slider"
-                  min={0}
-                  max={15000}
-                  step={50}
-                  value={Math.min(15000, snap.agl)}
-                  onChange={(e) => onSetAgl(Number(e.target.value))}
-                  className="w-full h-1.5 accent-amber-400 cursor-pointer"
+                  type="color"
+                  aria-label="Custom wireframe mesh color"
+                  value={snap.wireframeColor}
+                  onChange={(e) => {
+                    if (!snap.layers.wireframe) onSetLayer('wireframe', true);
+                    onSetWireframeColor(e.target.value);
+                  }}
+                  className="w-full h-5 rounded border border-slate-600/70 bg-transparent cursor-pointer p-0"
                 />
               </div>
+            )}
+          </div>
 
-              {/* Camera Angles, Zoom & Flip Axis */}
-              <div className="grid grid-cols-6 gap-1">
-                {(['top', 'tilt', 'edge'] as const).map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => {
-                      onCameraPresetView(v);
-                      onClose();
-                    }}
-                    className="py-1 rounded text-[10px] bg-slate-900/80 text-slate-200 border border-slate-700/60 hover:border-amber-400 capitalize cursor-pointer"
-                  >
-                    {v}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => onZoomStep(0.72)}
-                  className="py-1 rounded text-[10px] bg-slate-900/80 text-slate-200 border border-slate-700/60 hover:border-sky-400 cursor-pointer"
-                >
-                  Zoom+
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onZoomStep(1.38)}
-                  className="py-1 rounded text-[10px] bg-slate-900/80 text-slate-200 border border-slate-700/60 hover:border-sky-400 cursor-pointer"
-                >
-                  Zoom−
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRotateStep(90)}
-                  className="py-1 rounded text-[10px] bg-slate-900/80 text-slate-200 border border-slate-700/60 hover:border-sky-400 cursor-pointer"
-                >
-                  +90°
-                </button>
+          <div className="p-2 rounded-lg bg-slate-900/70 border border-slate-700/55 space-y-2">
+            <div>
+              <div className="flex justify-between text-[10.5px] text-slate-300">
+                <span>Vertical Exaggeration</span>
+                <span className="font-mono-tabular text-amber-300 font-semibold">
+                  {snap.exaggeration}×
+                </span>
               </div>
+              <input
+                type="range"
+                aria-label="Context menu vertical exaggeration slider"
+                min={10}
+                max={500}
+                value={snap.exaggeration}
+                onChange={(e) => onSetExaggeration(Number(e.target.value))}
+                className="w-full h-1.5 accent-amber-400 cursor-pointer"
+              />
+            </div>
 
-              <div className="flex items-center justify-between gap-1.5">
-                <button
-                  type="button"
-                  disabled={snap.globeMode}
-                  onClick={onToggleFlip}
-                  className={`flex-1 inline-flex items-center justify-center gap-1 py-1 rounded text-[10.5px] border ${
-                    snap.globeMode
-                      ? 'bg-slate-900/40 text-slate-600 border-slate-800 cursor-not-allowed'
-                      : snap.flipped
-                        ? 'bg-purple-600/85 text-white border-purple-400 font-semibold cursor-pointer'
-                        : 'bg-slate-900/80 text-slate-200 border-slate-700/60 hover:border-purple-400 cursor-pointer'
-                  }`}
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  {snap.flipped ? 'Flipped Bottom' : 'Flip Disk'}
-                </button>
-                <div className="inline-flex rounded bg-slate-900/90 border border-slate-700/60 p-0.5 gap-0.5">
-                  {(['x', 'z'] as const).map((ax) => (
+            {snap.mode === 'infrared' && (
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] text-slate-400">IR Band</span>
+                <div className="flex gap-1">
+                  {[250, 500, 1000, 2000].map((st) => (
                     <button
-                      key={ax}
+                      key={st}
                       type="button"
-                      disabled={snap.globeMode}
-                      onClick={() => onSetFlipAxis(ax)}
-                      className={`px-2 py-0.5 rounded text-[10px] uppercase cursor-pointer ${
-                        snap.flipAxis === ax
-                          ? 'bg-purple-600 text-white font-semibold'
-                          : 'text-slate-400 hover:text-white'
+                      onClick={() => onSetBandStep(st)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border cursor-pointer ${
+                        snap.bandStep === st
+                          ? 'bg-amber-500 text-slate-950 border-amber-300 font-semibold'
+                          : 'bg-slate-800 text-slate-300 border-slate-700'
                       }`}
                     >
-                      Axis {ax}
+                      {st}m
                     </button>
                   ))}
                 </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
 
-        {/* Box 2: Inspection Modes */}
-        <div className="rounded-lg bg-slate-800/55 border border-slate-700/60 p-2 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-200">
-              <Eye className="w-3.5 h-3.5 text-sky-300" />
-              Inspection Mode
-            </span>
-            {renderBoxArrowBtn('modes', 'Options', activeModeLabel)}
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] text-slate-400">Mesh Detail</span>
+              <div className="flex gap-1">
+                {[512, 1024, 1536, 2048].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => onSetMeshDetail(d)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border cursor-pointer ${
+                      snap.meshDetail === d
+                        ? 'bg-sky-500 text-white border-sky-300 font-semibold'
+                        : 'bg-slate-800 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    {d}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
-          {openBoxes.modes && (
-            <div className="pt-1.5 border-t border-slate-700/60 grid grid-cols-2 gap-1">
-              {INSPECTION_MODES.map((m) => (
+        </div>
+      );
+    }
+
+    if (key === 'viewpoint') {
+      return (
+        <div className="space-y-2">
+          {/* Separated Travel / Altitude Presets */}
+          <div className="space-y-1">
+            <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">
+              Walk · Plane · ISS Travel Views
+            </div>
+            <div className="grid grid-cols-5 gap-1">
+              {EYE_ALT_PRESETS.map((p) => {
+                const active =
+                  p.id === 'localDetail'
+                    ? snap.localGround.active
+                    : !snap.localGround.active &&
+                      snap.eyeView &&
+                      Math.abs(snap.agl - p.agl) < (p.agl >= 10000 ? 1500 : 120);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    title={p.title}
+                    onClick={() => onToggleEyeAltitudePreset(p.id)}
+                    className={`flex flex-col items-center justify-center gap-0.5 py-1.5 px-0.5 rounded text-[9.5px] font-medium border cursor-pointer ${
+                      active
+                        ? p.id === 'localDetail'
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-300 font-semibold'
+                          : 'bg-amber-500 text-slate-950 border-amber-300 font-semibold'
+                        : 'bg-slate-900/75 text-slate-200 border-slate-700/60 hover:border-amber-400/60'
+                    }`}
+                  >
+                    {p.id === 'localDetail' && <Mountain className="w-3 h-3 shrink-0" />}
+                    {p.id === 'ground' && <Footprints className="w-3 h-3 shrink-0" />}
+                    {p.id === 'lighthouse' && <LighthouseIcon className="w-3 h-3 shrink-0" />}
+                    {p.id === 'airliner' && <Plane className="w-3 h-3 shrink-0" />}
+                    {p.id === 'iss' && <Orbit className="w-3 h-3 shrink-0" />}
+                    <span className="truncate w-full text-center">{p.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Separated Globe & Disk Camera Controls */}
+          <div className="space-y-1.5 pt-1.5 border-t border-slate-700/55">
+            <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">
+              Globe &amp; Disk Orientation
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                aria-pressed={snap.globeMode}
+                onClick={onToggleGlobe}
+                className={`inline-flex items-center justify-center gap-1 py-1.5 rounded text-[10.5px] font-semibold border cursor-pointer ${
+                  snap.globeMode
+                    ? 'bg-sky-500 text-slate-950 border-sky-300'
+                    : 'bg-slate-900/80 text-slate-200 border-slate-700/60 hover:border-sky-400'
+                }`}
+              >
+                <Globe2 className="w-3 h-3" />
+                {snap.globeMode ? '3D Globe' : 'Disk'}
+              </button>
+              <button
+                type="button"
+                disabled={snap.globeMode}
+                onClick={onToggleFlip}
+                className={`col-span-2 inline-flex items-center justify-center gap-1 py-1.5 rounded text-[10.5px] border ${
+                  snap.globeMode
+                    ? 'bg-slate-900/40 text-slate-600 border-slate-800 cursor-not-allowed'
+                    : snap.flipped
+                      ? 'bg-purple-600/85 text-white border-purple-400 font-semibold cursor-pointer'
+                      : 'bg-slate-900/80 text-slate-200 border-slate-700/60 hover:border-purple-400 cursor-pointer'
+                }`}
+              >
+                <RefreshCw className="w-3 h-3" />
+                {snap.flipped ? 'Underside Flip On' : 'Flip Disk Underside'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-6 gap-1">
+              {(['top', 'tilt', 'edge'] as const).map((v) => (
                 <button
-                  key={m.id}
+                  key={v}
                   type="button"
-                  onClick={() => {
-                    onSetMode(m.id);
-                    onClose();
-                  }}
-                  className={`px-2 py-1 rounded text-[10.5px] text-left border cursor-pointer ${
-                    snap.mode === m.id
-                      ? 'bg-sky-600/85 text-white border-sky-400 font-semibold'
-                      : 'bg-slate-900/70 text-slate-300 border-slate-700/50 hover:bg-slate-800'
+                  onClick={() => onCameraPresetView(v)}
+                  className="py-1 rounded text-[10px] bg-slate-900/80 text-slate-200 border border-slate-700/60 hover:border-amber-400 capitalize cursor-pointer"
+                >
+                  {v}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => onZoomStep(0.72)}
+                className="py-1 rounded text-[10px] bg-slate-900/80 text-slate-200 border border-slate-700/60 hover:border-sky-400 cursor-pointer"
+              >
+                Z+
+              </button>
+              <button
+                type="button"
+                onClick={() => onZoomStep(1.38)}
+                className="py-1 rounded text-[10px] bg-slate-900/80 text-slate-200 border border-slate-700/60 hover:border-sky-400 cursor-pointer"
+              >
+                Z−
+              </button>
+              <button
+                type="button"
+                onClick={() => onRotateStep(90)}
+                className="py-1 rounded text-[10px] bg-slate-900/80 text-slate-200 border border-slate-700/60 hover:border-sky-400 cursor-pointer"
+              >
+                +90°
+              </button>
+            </div>
+
+            {!snap.globeMode && (
+              <div className="grid grid-cols-2 gap-1">
+                {(['x', 'z'] as const).map((ax) => (
+                  <button
+                    key={ax}
+                    type="button"
+                    onClick={() => onSetFlipAxis(ax)}
+                    className={`py-1 rounded text-[10px] uppercase border cursor-pointer ${
+                      snap.flipAxis === ax
+                        ? 'bg-purple-600/80 text-white border-purple-400 font-semibold'
+                        : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+                    }`}
+                  >
+                    Flip Axis {ax}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* WASD & Eye Height */}
+          <div className="pt-1.5 border-t border-slate-700/55 space-y-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[10.5px] text-slate-300">WASD Moves</span>
+              <div className="inline-flex rounded bg-slate-900/90 border border-slate-700/60 p-0.5 gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => onSetWasdTarget('lighthouse')}
+                  className={`px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                    snap.wasdTarget === 'lighthouse'
+                      ? 'bg-amber-500 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  {m.label}
+                  Lighthouse
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetWasdTarget('map')}
+                  className={`px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                    snap.wasdTarget === 'map'
+                      ? 'bg-sky-500 text-slate-950 font-semibold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Map
+                </button>
+              </div>
+            </div>
+
+            <div className="px-2 py-1.5 rounded bg-slate-900/70 border border-slate-700/55">
+              <div className="flex justify-between text-[10.5px] text-slate-300">
+                <span>Lighthouse Height</span>
+                <span className="font-mono-tabular text-amber-300">{formatAglReadout(snap.agl)}</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Context menu Lighthouse height slider"
+                min={0}
+                max={15000}
+                step={50}
+                value={Math.min(15000, snap.agl)}
+                onChange={(e) => onSetAgl(Number(e.target.value))}
+                className="w-full h-1.5 accent-amber-400 cursor-pointer"
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (key === 'craft') {
+      return (
+        <div className="space-y-2">
+          {renderCheckboxGrid(LIVE_OVERLAY_LAYERS)}
+
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              onClick={onToggleCockpitView}
+              className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded text-[10px] font-medium border cursor-pointer truncate ${
+                snap.flight.cockpitView
+                  ? 'bg-sky-500 text-slate-950 border-sky-300 font-semibold'
+                  : 'bg-slate-900/75 text-sky-200 border-sky-500/40 hover:border-sky-400'
+              }`}
+            >
+              <Video className="w-3 h-3 shrink-0" />
+              Cockpit
+            </button>
+            <button
+              type="button"
+              onClick={onToggleBowView}
+              className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded text-[10px] font-medium border cursor-pointer truncate ${
+                snap.yacht.bowView
+                  ? 'bg-teal-500 text-slate-950 border-teal-300 font-semibold'
+                  : 'bg-slate-900/75 text-teal-200 border-teal-500/40 hover:border-teal-400'
+              }`}
+            >
+              <Anchor className="w-3 h-3 shrink-0" />
+              Bow Ride
+            </button>
+            <button
+              type="button"
+              onClick={onToggleIssCupola}
+              className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded text-[10px] font-medium border cursor-pointer truncate ${
+                snap.iss.cockpitView
+                  ? 'bg-cyan-400 text-slate-950 border-cyan-200 font-semibold'
+                  : 'bg-slate-900/75 text-cyan-200 border-cyan-500/40 hover:border-cyan-400'
+              }`}
+            >
+              <Orbit className="w-3 h-3 shrink-0" />
+              Cupola
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                onInspectBottomCables();
+                onClose();
+              }}
+              className={`py-1 px-2 rounded border text-[10px] cursor-pointer ${
+                snap.layers.subseaCables && snap.mode === 'bathymetry'
+                  ? 'bg-purple-500/30 border-purple-400 text-purple-100 font-semibold'
+                  : 'bg-slate-900/75 border-slate-700/60 text-purple-200 hover:border-purple-400'
+              }`}
+            >
+              Bottom Sea Relief
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onToggleRuler();
+                onClose();
+              }}
+              className={`py-1 px-2 rounded border text-[10px] cursor-pointer ${
+                snap.ruler.active
+                  ? 'bg-teal-500 border-teal-300 text-slate-950 font-semibold'
+                  : 'bg-slate-900/75 border-slate-700/60 text-teal-200 hover:border-teal-400'
+              }`}
+            >
+              Measure Distance
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (!snap.layers.subseaCables) onSetLayer('subseaCables', true);
+                onSetSubseaCableOptions({ seabedMode: !snap.cables.seabedMode });
+              }}
+              className={`py-1 px-2 rounded border text-[10px] cursor-pointer ${
+                snap.cables.seabedMode
+                  ? 'bg-sky-500/25 border-sky-400 text-sky-100 font-semibold'
+                  : 'bg-slate-900/75 border-slate-700/60 text-slate-300'
+              }`}
+            >
+              Cables Seabed Trace
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!snap.layers.subseaCables) onSetLayer('subseaCables', true);
+                onSetSubseaCableOptions({ showPulses: !snap.cables.showPulses });
+              }}
+              className={`py-1 px-2 rounded border text-[10px] cursor-pointer ${
+                snap.cables.showPulses
+                  ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100 font-semibold'
+                  : 'bg-slate-900/75 border-slate-700/60 text-slate-300'
+              }`}
+            >
+              Cable Data Pulses
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              onFocusRingOfFire();
+              onClose();
+            }}
+            className="w-full py-1.5 px-2 rounded bg-orange-600/25 border border-orange-400/50 text-orange-100 hover:bg-orange-600/40 text-[10.5px] font-medium cursor-pointer"
+          >
+            Focus Pacific Ring of Fire (Quakes &amp; Volcanoes)
+          </button>
+        </div>
+      );
+    }
+
+    if (key === 'sun') {
+      return (
+        <div className="space-y-2">
+          <div className="grid grid-cols-5 gap-1">
+            {(
+              [
+                [3600, '1h/s'],
+                [86400, '1d/s'],
+                [2592000, '30d/s'],
+                [31536000, '1y/s'],
+                [31557600000, '1000y/s'],
+              ] as const
+            ).map(([mag, lbl]) => (
+              <button
+                key={mag}
+                type="button"
+                onClick={() => onSetTimeWarpSpeed(mag)}
+                className={`py-1 rounded text-[10px] font-mono-tabular border cursor-pointer ${
+                  !isPaused && Math.abs(snap.timeSpeed) === mag
+                    ? 'bg-sky-500 text-white border-sky-400 font-semibold'
+                    : 'bg-slate-900/75 text-slate-300 border-slate-700/55 hover:border-sky-400'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              onClick={() => onStartCelestialMotion('sunDay')}
+              className="px-2 py-1 rounded text-[10.5px] text-left bg-slate-900/75 border border-slate-700/50 text-amber-200 hover:border-amber-400 cursor-pointer"
+            >
+              Sun Day (1h/s)
+            </button>
+            <button
+              type="button"
+              onClick={() => onStartCelestialMotion('moonCycle')}
+              className="px-2 py-1 rounded text-[10.5px] text-left bg-slate-900/75 border border-slate-700/50 text-indigo-200 hover:border-indigo-400 cursor-pointer"
+            >
+              Moon 29.5d (1d/s)
+            </button>
+            <button
+              type="button"
+              onClick={() => onStartCelestialMotion('tropicsYear')}
+              className="px-2 py-1 rounded text-[10.5px] text-left bg-slate-900/75 border border-slate-700/50 text-sky-200 hover:border-sky-400 cursor-pointer"
+            >
+              Tropics (30d/s)
+            </button>
+            <button
+              type="button"
+              onClick={() => onStartCelestialMotion('sarosMultiYear')}
+              className="px-2 py-1 rounded text-[10.5px] text-left bg-slate-900/75 border border-slate-700/50 text-teal-200 hover:border-teal-400 cursor-pointer"
+            >
+              Multi-Year (1y/s)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              onClick={() => onJumpYears(-1)}
+              className="py-1 rounded text-[10.5px] bg-slate-900/75 border border-slate-700/50 text-slate-200 hover:border-slate-400 cursor-pointer"
+            >
+              −1 Year
+            </button>
+            <button
+              type="button"
+              onClick={() => onNow()}
+              className="py-1 rounded text-[10.5px] bg-slate-900/75 border border-slate-700/50 text-amber-300 hover:border-amber-400 cursor-pointer"
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => onJumpYears(1)}
+              className="py-1 rounded text-[10.5px] bg-slate-900/75 border border-slate-700/50 text-slate-200 hover:border-slate-400 cursor-pointer"
+            >
+              +1 Year
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (key === 'magnetism') {
+      return (
+        <div className="space-y-2">
+          <div className="grid grid-cols-3 gap-1">
+            {MAG_PRESETS.map((mp) => (
+              <button
+                key={mp.id}
+                type="button"
+                onClick={() => {
+                  if (!snap.magnetismEnabled) onSetMagnetismEnabled(true);
+                  onSetMagneticPreset(mp.id);
+                }}
+                className={`px-1.5 py-1 rounded text-[10px] border truncate cursor-pointer ${
+                  snap.magneticPreset === mp.id
+                    ? 'bg-sky-600/85 text-white border-sky-400 font-semibold'
+                    : 'bg-slate-900/70 text-slate-300 border-slate-700/50 hover:border-sky-400/60'
+                }`}
+              >
+                {mp.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-1">
+            <div className="inline-flex rounded bg-slate-900/90 border border-slate-700/60 p-0.5 gap-0.5">
+              {(['dc', 'ac'] as const).map((fm) => (
+                <button
+                  key={fm}
+                  type="button"
+                  onClick={() => onSetMagneticFlowMode(fm)}
+                  className={`flex-1 py-0.5 rounded text-[10px] uppercase cursor-pointer ${
+                    snap.magneticFlowMode === fm
+                      ? 'bg-indigo-500 text-white font-semibold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {fm} Flow
                 </button>
               ))}
             </div>
-          )}
-        </div>
-
-        {/* Box 3: Flights, Yachts, Weather & Quakes */}
-        <div className="rounded-lg bg-slate-800/55 border border-slate-700/60 p-2 space-y-1.5">
-          <div className="flex items-center justify-between gap-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-200">
-              <Flame className="w-3.5 h-3.5 text-orange-400" />
-              Flights, Yachts &amp; Wx
-            </span>
-            {renderBoxArrowBtn(
-              'liveOverlays',
-              'Options',
-              `${LIVE_OVERLAY_LAYERS.filter(([k]) => snap.layers[k]).length}/${LIVE_OVERLAY_LAYERS.length}`
-            )}
-          </div>
-          <div className="grid grid-cols-4 gap-1">
             <button
               type="button"
-              onClick={onToggleFlightHud}
-              className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10px] border cursor-pointer ${
-                flightHudOpen || snap.layers.flightRoutes
-                  ? 'bg-sky-600/85 text-white border-sky-400 font-semibold'
-                  : 'bg-slate-900/75 text-sky-200 border-slate-700/60 hover:border-sky-400'
-              }`}
+              onClick={onReversePolarity}
+              className="py-1 px-2 rounded text-[10px] font-medium bg-slate-900/80 border border-slate-700/60 hover:border-rose-400 text-slate-200 cursor-pointer"
             >
-              <Plane className="w-3 h-3" />
-              Flights
-            </button>
-            <button
-              type="button"
-              onClick={onToggleYachtHud}
-              className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10px] border cursor-pointer ${
-                yachtHudOpen || snap.layers.yachtRoutes
-                  ? 'bg-teal-600/85 text-white border-teal-400 font-semibold'
-                  : 'bg-slate-900/75 text-teal-200 border-slate-700/60 hover:border-teal-400'
-              }`}
-            >
-              <Anchor className="w-3 h-3" />
-              Yachts
-            </button>
-            <button
-              type="button"
-              onClick={onToggleWeatherPanel}
-              className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10px] border cursor-pointer ${
-                weatherPanelOpen || snap.layers.weatherClouds
-                  ? 'bg-cyan-600/85 text-white border-cyan-400 font-semibold'
-                  : 'bg-slate-900/75 text-cyan-200 border-slate-700/60 hover:border-cyan-400'
-              }`}
-            >
-              <Cloud className="w-3 h-3" />
-              Wx
-            </button>
-            <button
-              type="button"
-              onClick={() => onSetLayer('disasters', !snap.layers.disasters)}
-              className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10px] border cursor-pointer ${
-                snap.layers.disasters
-                  ? 'bg-orange-600/85 text-white border-orange-400 font-semibold'
-                  : 'bg-slate-900/75 text-orange-200 border-slate-700/60 hover:border-orange-400'
-              }`}
-            >
-              <Flame className="w-3 h-3" />
-              Quakes
+              Polarity ({snap.polarityDir > 0 ? 'N→S' : 'S→N'})
             </button>
           </div>
-          {openBoxes.liveOverlays && (
-            <div className="pt-1.5 border-t border-slate-700/60 space-y-1.5">
-              {renderCheckboxGrid(LIVE_OVERLAY_LAYERS)}
-              <div className="grid grid-cols-2 gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleCockpitView();
-                    onClose();
-                  }}
-                  className={`py-1 px-2 rounded text-[10.5px] font-medium border cursor-pointer ${
-                    snap.flight.cockpitView
-                      ? 'bg-sky-500 text-slate-950 border-sky-300 font-semibold'
-                      : 'bg-slate-900/75 text-sky-200 border-sky-500/40 hover:border-sky-400'
-                  }`}
-                >
-                  {snap.flight.cockpitView ? '✓ Cockpit View' : '✈ Cockpit View'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleBowView();
-                    onClose();
-                  }}
-                  className={`py-1 px-2 rounded text-[10.5px] font-medium border cursor-pointer ${
-                    snap.yacht.bowView
-                      ? 'bg-teal-500 text-slate-950 border-teal-300 font-semibold'
-                      : 'bg-slate-900/75 text-teal-200 border-teal-500/40 hover:border-teal-400'
-                  }`}
-                >
-                  {snap.yacht.bowView ? '✓ Bow Boat Ride' : '⛵ Bow Boat Ride'}
-                </button>
+
+          {renderCheckboxGrid(MAGNETISM_CHECKBOX_LAYERS, 2)}
+
+          <div className="space-y-1.5 px-2 py-1.5 rounded bg-slate-900/70 border border-slate-700/50">
+            <div>
+              <div className="flex justify-between text-[10px] text-slate-300">
+                <span>Dot Size</span>
+                <span className="font-mono-tabular text-sky-300">{snap.magDotScale.toFixed(2)}×</span>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onFocusRingOfFire();
-                  onClose();
-                }}
-                className="w-full py-1 px-2 rounded bg-orange-600/25 border border-orange-400/50 text-orange-100 hover:bg-orange-600/40 text-[10.5px] font-medium cursor-pointer"
-              >
-                Focus Pacific Ring of Fire (Quakes &amp; Volcanoes)
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Box 4: Magnetism, Aurora & CERN LHC */}
-        <div className="rounded-lg bg-slate-800/55 border border-slate-700/60 p-2 space-y-1.5">
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <button
-                type="button"
-                onClick={() => onSetMagnetismEnabled(!snap.magnetismEnabled)}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold border cursor-pointer ${
-                  snap.magnetismEnabled
-                    ? 'bg-sky-600/85 text-white border-sky-400'
-                    : 'bg-slate-900/80 text-rose-200 border-rose-500/50'
-                }`}
-              >
-                <Magnet className="w-3 h-3" />
-                {snap.magnetismEnabled ? 'Mag: On' : 'Mag: Off'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onSetLayer('aurora', !snap.layers.aurora)}
-                className={`px-1.5 py-0.5 rounded text-[10px] border cursor-pointer ${
-                  snap.layers.aurora
-                    ? 'bg-teal-600/75 text-white border-teal-400'
-                    : 'bg-slate-900/75 text-slate-400 border-slate-700/60'
-                }`}
-              >
-                Aurora
-              </button>
-            </div>
-            {renderBoxArrowBtn(
-              'magnetism',
-              'Options',
-              `${MAGNETISM_CHECKBOX_LAYERS.filter(([k]) => snap.layers[k]).length}/${MAGNETISM_CHECKBOX_LAYERS.length}`
-            )}
-          </div>
-
-          {openBoxes.magnetism && (
-            <div
-              className="pt-1.5 border-t border-slate-700/60 space-y-1.5"
-              onPointerDown={(e) => e.stopPropagation()}
-            >
-              {/* 6 Magnetic Presets */}
-              <div className="grid grid-cols-3 gap-1">
-                {MAG_PRESETS.map((mp) => (
-                  <button
-                    key={mp.id}
-                    type="button"
-                    onClick={() => {
-                      if (!snap.magnetismEnabled) onSetMagnetismEnabled(true);
-                      onSetMagneticPreset(mp.id);
-                    }}
-                    className={`px-1.5 py-1 rounded text-[10px] border truncate cursor-pointer ${
-                      snap.magneticPreset === mp.id
-                        ? 'bg-sky-600/85 text-white border-sky-400 font-semibold'
-                        : 'bg-slate-900/70 text-slate-300 border-slate-700/50 hover:border-sky-400/60'
-                    }`}
-                  >
-                    {mp.label}
-                  </button>
-                ))}
-              </div>
-
-              {/* DC/AC Flow & Reverse Polarity */}
-              <div className="grid grid-cols-2 gap-1">
-                <div className="inline-flex rounded bg-slate-900/90 border border-slate-700/60 p-0.5 gap-0.5">
-                  {(['dc', 'ac'] as const).map((fm) => (
-                    <button
-                      key={fm}
-                      type="button"
-                      onClick={() => onSetMagneticFlowMode(fm)}
-                      className={`flex-1 py-0.5 rounded text-[10px] uppercase cursor-pointer ${
-                        snap.magneticFlowMode === fm
-                          ? 'bg-indigo-500 text-white font-semibold'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      {fm} Flow
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={onReversePolarity}
-                  className="py-1 px-2 rounded text-[10px] font-medium bg-slate-900/80 border border-slate-700/60 hover:border-rose-400 text-slate-200 cursor-pointer"
-                >
-                  ⇅ Polarity ({snap.polarityDir > 0 ? 'N→S' : 'S→N'})
-                </button>
-              </div>
-
-              {renderCheckboxGrid(MAGNETISM_CHECKBOX_LAYERS, 2)}
-
-              {/* Dot Size, Line Width & Aurora Intensity Sliders */}
-              <div className="space-y-1.5 px-2 py-1.5 rounded bg-slate-900/65 border border-slate-700/50">
-                <div>
-                  <div className="flex justify-between text-[10px] text-slate-300">
-                    <span>Dot Size</span>
-                    <span className="font-mono-tabular text-sky-300">{snap.magDotScale.toFixed(2)}×</span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="Magnetic Dot Size Slider"
-                    min={0.3}
-                    max={2.5}
-                    step={0.05}
-                    value={snap.magDotScale}
-                    onChange={(e) => {
-                      if (!snap.layers.magDots) onSetLayer('magDots', true);
-                      onSetMagDotScale(Number(e.target.value));
-                    }}
-                    className="w-full h-1.5 accent-sky-400 cursor-pointer"
-                  />
-                </div>
-                <div>
-                  <div className="flex justify-between text-[10px] text-slate-300">
-                    <span>Line Thickness</span>
-                    <span className="font-mono-tabular text-sky-300">{snap.magLineWidth.toFixed(1)}×</span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="Magnetic Line Thickness Slider"
-                    min={0.4}
-                    max={3.5}
-                    step={0.1}
-                    value={snap.magLineWidth}
-                    onChange={(e) => {
-                      if (!snap.layers.magLines) onSetLayer('magLines', true);
-                      onSetMagLineWidth(Number(e.target.value));
-                    }}
-                    className="w-full h-1.5 accent-indigo-400 cursor-pointer"
-                  />
-                </div>
-                <div>
-                  <div className="flex justify-between text-[10px] text-slate-300">
-                    <span>Aurora Intensity</span>
-                    <span className="font-mono-tabular text-teal-300">{snap.auroraIntensity.toFixed(1)}×</span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="Context menu aurora intensity slider"
-                    min={0.1}
-                    max={2.5}
-                    step={0.1}
-                    value={snap.auroraIntensity}
-                    onChange={(e) => {
-                      if (!snap.layers.aurora) onSetLayer('aurora', true);
-                      onSetAuroraIntensity(Number(e.target.value));
-                    }}
-                    className="w-full h-1.5 accent-teal-400 cursor-pointer"
-                  />
-                </div>
-              </div>
-
-              {/* CERN LHC Sub-Box */}
-              <div className="rounded bg-slate-900/75 border border-slate-700/55 p-1.5 space-y-1">
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-[10.5px] font-semibold text-fuchsia-200">CERN LHC Ring</span>
-                  <button
-                    type="button"
-                    onClick={() => onSetCernActive(!snap.cernActive)}
-                    className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
-                      snap.cernActive
-                        ? 'bg-fuchsia-600/85 text-white border-fuchsia-400'
-                        : 'bg-slate-800 text-slate-300 border-slate-600/60'
-                    }`}
-                  >
-                    {snap.cernActive ? 'On' : 'Off'}
-                  </button>
-                </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {(
-                    [
-                      ['oneRing', '1 Ring'],
-                      ['twoNested', '2 Nested'],
-                      ['fourPole', '4×90°'],
-                    ] as const
-                  ).map(([cm, lbl]) => (
-                    <button
-                      key={cm}
-                      type="button"
-                      onClick={() => {
-                        if (!snap.cernActive) onSetCernActive(true);
-                        onSetCernMode(cm);
-                      }}
-                      className={`py-0.5 rounded text-[10px] border cursor-pointer ${
-                        snap.cernActive && snap.cernMode === cm
-                          ? 'bg-fuchsia-600/80 text-white border-fuchsia-400 font-semibold'
-                          : 'bg-slate-800/80 text-slate-300 border-slate-700/50 hover:border-fuchsia-400/60'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Box 5: Wireframe Mesh, Terrain Relief & Historical Maps */}
-        <div
-          className="rounded-lg bg-slate-800/55 border border-slate-700/60 p-2 space-y-1.5"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <div className="flex items-center justify-between gap-1.5">
-            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none min-w-0">
               <input
-                type="checkbox"
-                checked={snap.layers.wireframe}
-                onChange={(e) => onSetLayer('wireframe', e.target.checked)}
-                className="accent-sky-400 rounded cursor-pointer shrink-0"
-              />
-              <Grid3x3 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-              <span className="text-[11px] font-semibold text-emerald-200 truncate">
-                Wireframe Mesh
-              </span>
-            </label>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                title="Choose wireframe color"
-                aria-label="Toggle wireframe color palette"
-                aria-expanded={wirePaletteOpen}
-                onClick={() => setWirePaletteOpen((prev) => !prev)}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-600/60 hover:border-sky-400 cursor-pointer"
-              >
-                <span
-                  className="w-3 h-3 rounded-sm border border-slate-400/70 inline-block"
-                  style={{ backgroundColor: snap.wireframeColor }}
-                />
-                {wirePaletteOpen ? (
-                  <ChevronDown className="w-3 h-3 text-slate-300" />
-                ) : (
-                  <ChevronRight className="w-3 h-3 text-slate-300" />
-                )}
-              </button>
-              {renderBoxArrowBtn('surface', 'Options', `${snap.exaggeration}×`)}
-            </div>
-          </div>
-
-          {wirePaletteOpen && (
-            <div className="grid grid-cols-5 gap-1 p-1.5 rounded bg-slate-900/75 border border-slate-700/55">
-              {WIREFRAME_COLOR_SWATCHES.map((sw) => {
-                const selected = snap.wireframeColor.toLowerCase() === sw.hex.toLowerCase();
-                return (
-                  <button
-                    key={sw.hex}
-                    type="button"
-                    title={sw.label}
-                    aria-label={`Wireframe color ${sw.label}`}
-                    onClick={() => {
-                      if (!snap.layers.wireframe) onSetLayer('wireframe', true);
-                      onSetWireframeColor(sw.hex);
-                    }}
-                    style={{ backgroundColor: sw.hex }}
-                    className={`h-5 rounded border transition-transform cursor-pointer ${
-                      selected
-                        ? 'border-sky-300 ring-1 ring-sky-300 scale-105'
-                        : 'border-slate-700 opacity-85 hover:opacity-100'
-                    }`}
-                  />
-                );
-              })}
-              <input
-                type="color"
-                aria-label="Context menu wireframe color picker"
-                title="Custom color"
-                value={snap.wireframeColor}
+                type="range"
+                aria-label="Context menu magnetic dot size"
+                min={0.3}
+                max={2.5}
+                step={0.05}
+                value={snap.magDotScale}
                 onChange={(e) => {
-                  if (!snap.layers.wireframe) onSetLayer('wireframe', true);
-                  onSetWireframeColor(e.target.value);
+                  if (!snap.layers.magDots) onSetLayer('magDots', true);
+                  onSetMagDotScale(Number(e.target.value));
                 }}
-                className="w-full h-5 rounded border border-slate-600/70 bg-transparent cursor-pointer p-0"
+                className="w-full h-1.5 accent-sky-400 cursor-pointer"
               />
             </div>
-          )}
+            <div>
+              <div className="flex justify-between text-[10px] text-slate-300">
+                <span>Line Thickness</span>
+                <span className="font-mono-tabular text-sky-300">{snap.magLineWidth.toFixed(1)}×</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Context menu magnetic line thickness"
+                min={0.4}
+                max={3.5}
+                step={0.1}
+                value={snap.magLineWidth}
+                onChange={(e) => {
+                  if (!snap.layers.magLines) onSetLayer('magLines', true);
+                  onSetMagLineWidth(Number(e.target.value));
+                }}
+                className="w-full h-1.5 accent-indigo-400 cursor-pointer"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-[10px] text-slate-300">
+                <span>Aurora Intensity</span>
+                <span className="font-mono-tabular text-teal-300">{snap.auroraIntensity.toFixed(1)}×</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Context menu aurora intensity"
+                min={0.1}
+                max={2.5}
+                step={0.1}
+                value={snap.auroraIntensity}
+                onChange={(e) => {
+                  if (!snap.layers.aurora) onSetLayer('aurora', true);
+                  onSetAuroraIntensity(Number(e.target.value));
+                }}
+                className="w-full h-1.5 accent-teal-400 cursor-pointer"
+              />
+            </div>
+          </div>
 
-          <div className="px-2 py-1 rounded bg-slate-900/65 border border-slate-700/50">
-            <div className="flex justify-between text-[10.5px] text-slate-300">
-              <span>Vertical Exaggeration</span>
-              <span className="font-mono-tabular text-amber-300 font-semibold">{snap.exaggeration}×</span>
+          {/* CERN LHC */}
+          <div className="rounded bg-slate-900/75 border border-slate-700/55 p-1.5 space-y-1">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[10.5px] font-semibold text-fuchsia-200">CERN LHC Ring</span>
+              <button
+                type="button"
+                onClick={() => onSetCernActive(!snap.cernActive)}
+                className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                  snap.cernActive
+                    ? 'bg-fuchsia-600/85 text-white border-fuchsia-400'
+                    : 'bg-slate-800 text-slate-300 border-slate-600/60'
+                }`}
+              >
+                {snap.cernActive ? 'On' : 'Off'}
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  ['oneRing', '1 Ring'],
+                  ['twoNested', '2 Nested'],
+                  ['fourPole', '4×90°'],
+                ] as const
+              ).map(([cm, lbl]) => (
+                <button
+                  key={cm}
+                  type="button"
+                  onClick={() => {
+                    if (!snap.cernActive) onSetCernActive(true);
+                    onSetCernMode(cm);
+                  }}
+                  className={`py-0.5 rounded text-[10px] border cursor-pointer ${
+                    snap.cernActive && snap.cernMode === cm
+                      ? 'bg-fuchsia-600/80 text-white border-fuchsia-400 font-semibold'
+                      : 'bg-slate-800/80 text-slate-300 border-slate-700/50 hover:border-fuchsia-400/60'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (key === 'surface') {
+      return (
+        <div className="space-y-2">
+          {renderCheckboxGrid(SURFACE_LAYERS, 2)}
+
+          {/* Historical Maps */}
+          <div className="rounded bg-slate-900/75 border border-slate-700/55 p-1.5 space-y-1">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-200">
+                <ScrollText className="w-3 h-3" />
+                Historical Map
+              </span>
+              <button
+                type="button"
+                onClick={() => onSetLayer('historyMap', !snap.layers.historyMap)}
+                className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                  snap.layers.historyMap
+                    ? 'bg-amber-500 text-slate-950 border-amber-300'
+                    : 'bg-slate-800 text-slate-300 border-slate-600/60'
+                }`}
+              >
+                {snap.layers.historyMap ? 'On' : 'Off'}
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {HISTORICAL_MAPS.map((hm) => (
+                <button
+                  key={hm.id}
+                  type="button"
+                  onClick={() => {
+                    if (!snap.layers.historyMap) onSetLayer('historyMap', true);
+                    onSetHistoryMap(hm.id);
+                  }}
+                  className={`px-1 py-0.5 rounded text-[10px] border truncate cursor-pointer ${
+                    snap.historyMapId === hm.id && snap.layers.historyMap
+                      ? 'bg-amber-600/80 text-white border-amber-400 font-semibold'
+                      : 'bg-slate-800/80 text-slate-300 border-slate-700/50'
+                  }`}
+                >
+                  {hm.year}
+                </button>
+              ))}
             </div>
             <input
               type="range"
-              aria-label="Vertical Exaggeration Slider"
-              min={10}
-              max={500}
-              step={1}
-              value={snap.exaggeration}
-              onChange={(e) => onSetExaggeration(Number(e.target.value))}
+              aria-label="Historical map opacity"
+              min={0.15}
+              max={1}
+              step={0.05}
+              value={snap.historyMapOpacity}
+              onChange={(e) => {
+                if (!snap.layers.historyMap) onSetLayer('historyMap', true);
+                onSetHistoryMapOpacity(Number(e.target.value));
+              }}
               className="w-full h-1.5 accent-amber-400 cursor-pointer"
             />
           </div>
 
-          {openBoxes.surface && (
-            <div className="pt-1.5 border-t border-slate-700/60 space-y-1.5">
-              {renderCheckboxGrid(SURFACE_LAYERS, 2)}
-
-              {/* Historical Map Overlay Sub-Box */}
-              <div className="rounded bg-slate-900/75 border border-slate-700/55 p-1.5 space-y-1">
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-200">
-                    <ScrollText className="w-3 h-3" />
-                    Historical Map
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onSetLayer('historyMap', !snap.layers.historyMap)}
-                    className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
-                      snap.layers.historyMap
-                        ? 'bg-amber-500 text-slate-950 border-amber-300'
-                        : 'bg-slate-800 text-slate-300 border-slate-600/60'
-                    }`}
-                  >
-                    {snap.layers.historyMap ? 'On' : 'Off'}
-                  </button>
-                </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {HISTORICAL_MAPS.map((hm) => (
-                    <button
-                      key={hm.id}
-                      type="button"
-                      onClick={() => {
-                        if (!snap.layers.historyMap) onSetLayer('historyMap', true);
-                        onSetHistoryMap(hm.id);
-                      }}
-                      className={`px-1 py-0.5 rounded text-[10px] border truncate cursor-pointer ${
-                        snap.historyMapId === hm.id && snap.layers.historyMap
-                          ? 'bg-amber-600/80 text-white border-amber-400 font-semibold'
-                          : 'bg-slate-800/80 text-slate-300 border-slate-700/50'
-                      }`}
-                    >
-                      {hm.year}
-                    </button>
-                  ))}
-                </div>
-                <div>
-                  <div className="flex justify-between text-[10px] text-slate-300">
-                    <span>Map Opacity</span>
-                    <span className="font-mono-tabular text-amber-300">
-                      {Math.round(snap.historyMapOpacity * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="Historical map opacity slider"
-                    min={0.15}
-                    max={1}
-                    step={0.05}
-                    value={snap.historyMapOpacity}
-                    onChange={(e) => {
-                      if (!snap.layers.historyMap) onSetLayer('historyMap', true);
-                      onSetHistoryMapOpacity(Number(e.target.value));
-                    }}
-                    className="w-full h-1.5 accent-amber-400 cursor-pointer"
-                  />
-                </div>
-              </div>
+          <div className="pt-1 border-t border-slate-700/50">
+            <div className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+              <Sparkles className="w-3 h-3 text-amber-300" />
+              Optics &amp; Map Labels
             </div>
-          )}
+            {renderCheckboxGrid(LABELS_AND_OPTICS_LAYERS, 2)}
+          </div>
+        </div>
+      );
+    }
+
+    // 'panels'
+    return (
+      <div className="space-y-1.5">
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            onClick={onToggleMainBar}
+            className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              mainBarVisible
+                ? 'bg-sky-600/80 text-white border-sky-400 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            Top Bar
+          </button>
+          <button
+            type="button"
+            onClick={onToggleRightDock}
+            className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              rightDockOpen
+                ? 'bg-emerald-600/80 text-white border-emerald-400 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            Workspace Dock
+          </button>
+          <button
+            type="button"
+            onClick={() => onSetLayer('navRig', !snap.layers.navRig)}
+            className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              snap.layers.navRig
+                ? 'bg-indigo-600/80 text-white border-indigo-400 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            Left Navigator
+          </button>
+          <button
+            type="button"
+            onClick={onToggleDrawer}
+            className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              drawerOpen
+                ? 'bg-emerald-600/80 text-white border-emerald-400 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            Left Controls
+          </button>
+          <button
+            type="button"
+            onClick={onToggleSunBar}
+            className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              sunBarVisible
+                ? 'bg-amber-600/80 text-white border-amber-400 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            Sun Travel Card
+          </button>
+          <button
+            type="button"
+            onClick={onToggleMobilePad}
+            className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              mobilePadOpen
+                ? 'bg-amber-500 text-slate-950 border-amber-300 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            <Gamepad2 className="w-3 h-3" />
+            Touch D-Pad
+          </button>
         </div>
 
-        {/* Box 6: Sun, Moon, Optics & Map Labels */}
-        <div className="rounded-lg bg-slate-800/55 border border-slate-700/60 p-2 space-y-1.5">
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1 min-w-0">
+        <button
+          type="button"
+          onClick={() => {
+            onOpenImpressum();
+            onClose();
+          }}
+          className="w-full py-1.5 px-2 rounded bg-slate-900/80 border border-slate-700/60 hover:border-sky-400 text-[10.5px] text-slate-200 cursor-pointer"
+        >
+          About &amp; Data Credentials (Impressum)
+        </button>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="fixed inset-0 z-40 pointer-events-none"
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {/* Main Draggable Context Menu Box */}
+      <div
+        ref={setPanelRef}
+        style={{
+          left: menuLeft,
+          top: menuTop,
+          width: menuW,
+          ...dragStyle,
+        }}
+        className={`fixed max-h-[calc(100vh-20px)] overflow-y-auto drawer-scroll bg-[#0a101d]/92 backdrop-blur-md border border-slate-400/25 rounded-xl shadow-2xl text-xs text-slate-200 pointer-events-auto ${
+          isDragging ? 'ring-1 ring-sky-400/75' : ''
+        }`}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        {/* Sticky Draggable Header + Upper-Right Red X */}
+        <div
+          {...dragHandleProps}
+          className="sticky top-0 z-10 bg-[#0a101d]/95 backdrop-blur-md border-b border-slate-400/20 px-3 py-2 pr-9 cursor-grab active:cursor-grabbing select-none"
+        >
+          <div className="flex items-center justify-between gap-2">
+            {isMobile && activeFlyout ? (
+              <button
+                type="button"
+                onClick={() => setActiveFlyout(null)}
+                className="inline-flex items-center gap-1 font-semibold text-sky-300 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                Back · {FLYOUT_TITLES[activeFlyout]}
+              </button>
+            ) : (
+              <>
+                <span className="font-semibold text-slate-100 inline-flex items-center gap-1.5">
+                  <Move className="w-3 h-3 text-slate-400 shrink-0" />
+                  <Compass className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  Map Options
+                </span>
+                <span className="font-mono-tabular text-[10px] text-slate-400 truncate">
+                  {menu.hitValid
+                    ? `${menu.lat.toFixed(1)}°, ${menu.lon.toFixed(1)}°`
+                    : 'Space View'}
+                </span>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            title="Close Menu"
+            aria-label="Close Context Menu"
+            onClick={onClose}
+            className="absolute top-1.5 right-1.5 p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+
+        {/* Mobile inline flyout fallback */}
+        {isMobile && activeFlyout ? (
+          <div className="p-2">{renderFlyoutBody(activeFlyout)}</div>
+        ) : (
+          <div className="p-2 space-y-1.5">
+            {/* Point Actions (when clicking Earth surface) */}
+            {(menu.hitValid || snap.ruler.points.length > 0) && (
+              <div className="rounded-lg bg-slate-900/70 border border-slate-700/60 p-1.5 space-y-1">
+                {menu.hitValid && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onMoveLighthouse(menu.u, menu.v);
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2 px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-left text-amber-200 font-medium cursor-pointer"
+                    >
+                      <MapPin className="w-3.5 h-3.5 shrink-0" />
+                      Set Lighthouse NPC Here
+                    </button>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onMeasureFromLighthouse(menu.lat, menu.lon, menu.alt);
+                          onClose();
+                        }}
+                        className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/30 text-teal-200 text-[10.5px] cursor-pointer"
+                      >
+                        <Ruler className="w-3 h-3 shrink-0" />
+                        From NPC
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (snap.ruler.points.length > 0) {
+                            onAddWaypoint(menu.lat, menu.lon, menu.alt);
+                          } else {
+                            onStartRuler(menu.lat, menu.lon, menu.alt);
+                          }
+                          onClose();
+                        }}
+                        className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/30 text-teal-200 text-[10.5px] cursor-pointer"
+                      >
+                        <Ruler className="w-3 h-3 shrink-0" />
+                        {snap.ruler.points.length > 0 ? '+ Waypoint' : 'Start Ruler'}
+                      </button>
+                    </div>
+                  </>
+                )}
+                {snap.ruler.points.length > 0 && (
+                  <div className="grid grid-cols-2 gap-1 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUndoWaypoint();
+                        onClose();
+                      }}
+                      className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-slate-800 border border-slate-600/50 text-slate-200 text-[10.5px] cursor-pointer"
+                    >
+                      <Undo2 className="w-3 h-3" />
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearRuler();
+                        onClose();
+                      }}
+                      className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-rose-950/60 border border-rose-500/40 text-rose-200 text-[10.5px] cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Clear
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Category 1: Inspect Box */}
+            <div className="rounded-lg bg-slate-900/65 border border-slate-700/60 p-1.5">
+              <button
+                type="button"
+                aria-expanded={activeFlyout === 'inspect'}
+                onClick={() => toggleFlyout('inspect')}
+                className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded transition-colors cursor-pointer ${
+                  activeFlyout === 'inspect' ? 'bg-emerald-500/20 text-emerald-200' : 'hover:bg-slate-800/80'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
+                  <Eye className="w-3.5 h-3.5" />
+                  Inspect
+                </span>
+                <span className="inline-flex items-center gap-1 text-[10px] font-mono-tabular text-slate-300">
+                  {activeModeLabel}
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                </span>
+              </button>
+            </div>
+
+            {/* Category 2: Viewpoint Box (Prominent Lighthouse View + Arrow to Globe/Travel) */}
+            <div className="rounded-lg bg-slate-900/65 border border-slate-700/60 p-1.5 space-y-1">
+              <button
+                type="button"
+                aria-pressed={snap.eyeView}
+                onClick={onToggleEyeView}
+                className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md border font-semibold cursor-pointer transition-colors ${
+                  snap.eyeView
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                    : 'bg-amber-500/20 text-amber-100 border-amber-400/50 hover:border-amber-300'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <LighthouseIcon className="w-4 h-4 shrink-0" />
+                  {snap.eyeView ? 'Lighthouse View · ON' : 'Lighthouse View'}
+                </span>
+                <span className="text-[9.5px] font-mono-tabular opacity-85">
+                  {snap.eyeView ? 'OFF' : 'ENTER'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                aria-expanded={activeFlyout === 'viewpoint'}
+                onClick={() => toggleFlyout('viewpoint')}
+                className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded transition-colors cursor-pointer ${
+                  activeFlyout === 'viewpoint' ? 'bg-amber-500/15 text-amber-200' : 'hover:bg-slate-800/80'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium text-slate-200">
+                  <Globe2 className="w-3.5 h-3.5 text-sky-300" />
+                  Globe · Walk · Plane · ISS
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+            </div>
+
+            {/* Category 3: Flights, Yachts, Weather, Cables & ISS */}
+            <div className="rounded-lg bg-slate-900/65 border border-slate-700/60 p-1.5 space-y-1.5">
+              <button
+                type="button"
+                aria-expanded={activeFlyout === 'craft'}
+                onClick={() => toggleFlyout('craft')}
+                className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded transition-colors cursor-pointer ${
+                  activeFlyout === 'craft' ? 'bg-cyan-500/15 text-cyan-200' : 'hover:bg-slate-800/80'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 font-semibold text-cyan-200">
+                  <Orbit className="w-3.5 h-3.5 text-cyan-300" />
+                  Flights, Wx, Cables &amp; ISS
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  onClick={onToggleFlightHud}
+                  className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10px] border cursor-pointer ${
+                    flightHudOpen || snap.layers.flightRoutes
+                      ? 'bg-sky-500 text-slate-950 border-sky-300 font-semibold'
+                      : 'bg-slate-800/75 text-sky-200 border-slate-700/60 hover:border-sky-400'
+                  }`}
+                >
+                  <Plane className="w-2.5 h-2.5" />
+                  Flights
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleYachtHud}
+                  className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10px] border cursor-pointer ${
+                    yachtHudOpen || snap.layers.yachtRoutes
+                      ? 'bg-teal-500 text-slate-950 border-teal-300 font-semibold'
+                      : 'bg-slate-800/75 text-teal-200 border-slate-700/60 hover:border-teal-400'
+                  }`}
+                >
+                  <Anchor className="w-2.5 h-2.5" />
+                  Yachts
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleWeatherPanel}
+                  className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10px] border cursor-pointer ${
+                    weatherPanelOpen || snap.layers.weatherClouds
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-300 font-semibold'
+                      : 'bg-slate-800/75 text-cyan-200 border-slate-700/60 hover:border-cyan-400'
+                  }`}
+                >
+                  <Cloud className="w-2.5 h-2.5" />
+                  Weather
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetLayer('subseaCables', !snap.layers.subseaCables)}
+                  className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10px] border cursor-pointer ${
+                    snap.layers.subseaCables
+                      ? 'bg-sky-400 text-slate-950 border-sky-200 font-semibold'
+                      : 'bg-slate-800/75 text-sky-200 border-slate-700/60 hover:border-sky-400'
+                  }`}
+                >
+                  <Cable className="w-2.5 h-2.5" />
+                  Cables
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleIssHud}
+                  className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10px] border cursor-pointer ${
+                    issHudOpen || snap.layers.issOrbit
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-200 font-semibold'
+                      : 'bg-slate-800/75 text-cyan-200 border-slate-700/60 hover:border-cyan-400'
+                  }`}
+                >
+                  <Orbit className="w-2.5 h-2.5" />
+                  ISS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetLayer('disasters', !snap.layers.disasters)}
+                  className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10px] border cursor-pointer ${
+                    snap.layers.disasters
+                      ? 'bg-orange-500 text-slate-950 border-orange-300 font-semibold'
+                      : 'bg-slate-800/75 text-orange-200 border-slate-700/60 hover:border-orange-400'
+                  }`}
+                >
+                  <Flame className="w-2.5 h-2.5" />
+                  Quakes
+                </button>
+              </div>
+            </div>
+
+            {/* Category 4: Sun Travel (Sun & Moon On/Off + Transport + Arrow) */}
+            <div className="rounded-lg bg-slate-900/65 border border-slate-700/60 p-1.5 flex items-center justify-between gap-1">
               <button
                 type="button"
                 onClick={() => onSetLayer('sunMoon', !snap.layers.sunMoon)}
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-semibold border cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded text-[10.5px] font-semibold border cursor-pointer ${
                   snap.layers.sunMoon
                     ? 'bg-amber-500/20 text-amber-200 border-amber-400/70'
-                    : 'bg-slate-900/80 text-slate-400 border-slate-600/60'
+                    : 'bg-slate-800 text-slate-400 border-slate-700'
                 }`}
               >
                 <Sun className="w-3 h-3 text-amber-300" />
                 <Moon className="w-3 h-3 text-indigo-300" />
                 {snap.layers.sunMoon ? 'On' : 'Off'}
               </button>
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded bg-slate-900/90 border border-slate-700/60">
+
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded bg-slate-950/90 border border-slate-700/60">
                 <button
                   type="button"
-                  title="Play backwards"
+                  title="Reverse"
                   onClick={() => onSetTimePlayback('reverse')}
                   className={`p-1 rounded cursor-pointer ${
                     isPlayingReverse ? 'bg-indigo-500 text-white' : 'text-indigo-200 hover:bg-slate-800'
@@ -1182,7 +1576,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                 </button>
                 <button
                   type="button"
-                  title="Play forward"
+                  title="Play"
                   onClick={() => onSetTimePlayback('play')}
                   className={`p-1 rounded cursor-pointer ${
                     isPlayingForward ? 'bg-emerald-500 text-slate-950' : 'text-emerald-200 hover:bg-slate-800'
@@ -1191,188 +1585,144 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                   <Play className="w-3 h-3" />
                 </button>
               </div>
+
+              <button
+                type="button"
+                aria-expanded={activeFlyout === 'sun'}
+                onClick={() => toggleFlyout('sun')}
+                className={`inline-flex items-center gap-0.5 px-1.5 py-1 rounded text-[10px] border cursor-pointer ${
+                  activeFlyout === 'sun'
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-amber-400'
+                }`}
+              >
+                <span>Sun</span>
+                <ChevronRight className="w-3 h-3" />
+              </button>
             </div>
-            {renderBoxArrowBtn(
-              'celestialLabels',
-              'Options',
-              `${LABELS_AND_OPTICS_LAYERS.filter(([k]) => snap.layers[k]).length}/${LABELS_AND_OPTICS_LAYERS.length}`
-            )}
-          </div>
 
-          {openBoxes.celestialLabels && (
-            <div className="pt-1.5 border-t border-slate-700/60 space-y-1.5">
-              {/* Time Warp Speed Presets */}
-              <div className="grid grid-cols-5 gap-1">
-                {(
-                  [
-                    [3600, '1h/s'],
-                    [86400, '1d/s'],
-                    [2592000, '30d/s'],
-                    [31536000, '1y/s'],
-                    [31557600000, '1000y/s'],
-                  ] as const
-                ).map(([mag, lbl]) => (
-                  <button
-                    key={mag}
-                    type="button"
-                    onClick={() => onSetTimeWarpSpeed(mag)}
-                    className={`py-0.5 rounded text-[10px] font-mono-tabular border cursor-pointer ${
-                      !isPaused && Math.abs(snap.timeSpeed) === mag
-                        ? 'bg-sky-500 text-white border-sky-400 font-semibold'
-                        : 'bg-slate-900/75 text-slate-300 border-slate-700/55 hover:border-sky-400'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-
-              {/* Celestial Motions & Year Jump */}
-              <div className="grid grid-cols-2 gap-1">
+            {/* Category 5: Magnetism & Aurora + Arrow */}
+            <div className="rounded-lg bg-slate-900/65 border border-slate-700/60 p-1.5 flex items-center justify-between gap-1">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    onStartCelestialMotion('sunDay');
-                    onClose();
-                  }}
-                  className="px-2 py-1 rounded text-[10.5px] text-left bg-slate-900/75 border border-slate-700/50 text-amber-200 hover:border-amber-400 cursor-pointer"
+                  onClick={() => onSetMagnetismEnabled(!snap.magnetismEnabled)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10.5px] font-semibold border cursor-pointer ${
+                    snap.magnetismEnabled
+                      ? 'bg-sky-500/25 text-sky-200 border-sky-400/75'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
                 >
-                  ☀ Sun Day (1h/s)
+                  <Magnet className="w-3 h-3" />
+                  Mag {snap.magnetismEnabled ? 'On' : 'Off'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    onStartCelestialMotion('moonCycle');
-                    onClose();
-                  }}
-                  className="px-2 py-1 rounded text-[10.5px] text-left bg-slate-900/75 border border-slate-700/50 text-indigo-200 hover:border-indigo-400 cursor-pointer"
+                  onClick={() => onSetLayer('aurora', !snap.layers.aurora)}
+                  className={`px-1.5 py-1 rounded text-[10px] border cursor-pointer ${
+                    snap.layers.aurora
+                      ? 'bg-teal-500/25 text-teal-200 border-teal-400/75'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
                 >
-                  ☾ Moon 29.5d (1d/s)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onStartCelestialMotion('tropicsYear');
-                    onClose();
-                  }}
-                  className="px-2 py-1 rounded text-[10.5px] text-left bg-slate-900/75 border border-slate-700/50 text-sky-200 hover:border-sky-400 cursor-pointer"
-                >
-                  ↻ Tropics (30d/s)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onStartCelestialMotion('sarosMultiYear');
-                    onClose();
-                  }}
-                  className="px-2 py-1 rounded text-[10.5px] text-left bg-slate-900/75 border border-slate-700/50 text-teal-200 hover:border-teal-400 cursor-pointer"
-                >
-                  ∞ Multi-Year (1y/s)
+                  Aurora
                 </button>
               </div>
-              <div className="grid grid-cols-3 gap-1">
-                <button
-                  type="button"
-                  onClick={() => onJumpYears(-1)}
-                  className="py-0.5 rounded text-[10.5px] bg-slate-900/75 border border-slate-700/50 text-slate-200 hover:border-slate-400 cursor-pointer"
-                >
-                  −1 Year
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNow()}
-                  className="py-0.5 rounded text-[10.5px] bg-slate-900/75 border border-slate-700/50 text-amber-300 hover:border-amber-400 cursor-pointer"
-                >
-                  Today
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onJumpYears(1)}
-                  className="py-0.5 rounded text-[10.5px] bg-slate-900/75 border border-slate-700/50 text-slate-200 hover:border-slate-400 cursor-pointer"
-                >
-                  +1 Year
-                </button>
-              </div>
-
-              {/* Optics & Map Labels */}
-              <div className="pt-1 border-t border-slate-700/40">
-                <div className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-slate-400 mb-1">
-                  <Sparkles className="w-3 h-3 text-amber-300" />
-                  Optics &amp; Map Labels
-                </div>
-                {renderCheckboxGrid(LABELS_AND_OPTICS_LAYERS, 2)}
-              </div>
+              <button
+                type="button"
+                aria-expanded={activeFlyout === 'magnetism'}
+                onClick={() => toggleFlyout('magnetism')}
+                className={`inline-flex items-center gap-0.5 px-1.5 py-1 rounded text-[10px] border cursor-pointer ${
+                  activeFlyout === 'magnetism'
+                    ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-sky-400'
+                }`}
+              >
+                <span>Opts</span>
+                <ChevronRight className="w-3 h-3" />
+              </button>
             </div>
-          )}
-        </div>
 
-        {/* Box 7: HUD Panels & Windows */}
-        <div className="rounded-lg bg-slate-800/55 border border-slate-700/60 p-2 space-y-1.5">
-          <div className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold text-slate-300">
-            <LayoutGrid className="w-3.5 h-3.5 text-sky-300" />
-            HUD Panels &amp; Windows
+            {/* Category 6: Wireframe & Surface + Arrow */}
+            <div className="rounded-lg bg-slate-900/65 border border-slate-700/60 p-1.5 flex items-center justify-between gap-1">
+              <button
+                type="button"
+                onClick={() => onSetLayer('wireframe', !snap.layers.wireframe)}
+                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[10.5px] font-medium border cursor-pointer ${
+                  snap.layers.wireframe
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/70'
+                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                <Grid3x3 className="w-3 h-3" />
+                Wireframe {snap.layers.wireframe ? 'On' : 'Off'}
+              </button>
+              <button
+                type="button"
+                aria-expanded={activeFlyout === 'surface'}
+                onClick={() => toggleFlyout('surface')}
+                className={`inline-flex items-center gap-0.5 px-1.5 py-1 rounded text-[10px] border cursor-pointer ${
+                  activeFlyout === 'surface'
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-emerald-400'
+                }`}
+              >
+                <span>Surface</span>
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            </div>
+
+            {/* Category 7: Side Panes & Windows + Arrow */}
+            <div className="rounded-lg bg-slate-900/65 border border-slate-700/60 p-1.5">
+              <button
+                type="button"
+                aria-expanded={activeFlyout === 'panels'}
+                onClick={() => toggleFlyout('panels')}
+                className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded transition-colors cursor-pointer ${
+                  activeFlyout === 'panels' ? 'bg-sky-500/15 text-sky-200' : 'hover:bg-slate-800/80'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium text-slate-200">
+                  <LayoutGrid className="w-3.5 h-3.5 text-sky-300" />
+                  Side Panes &amp; Controls
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-4 gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                onToggleMainBar();
-                onClose();
-              }}
-              className={`py-1 rounded text-[10px] border cursor-pointer ${
-                mainBarVisible
-                  ? 'bg-sky-600/80 text-white border-sky-400 font-semibold'
-                  : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
-              }`}
-            >
-              Top Bar
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onToggleSunBar();
-                onClose();
-              }}
-              className={`py-1 rounded text-[10px] border cursor-pointer ${
-                sunBarVisible
-                  ? 'bg-amber-600/80 text-white border-amber-400 font-semibold'
-                  : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
-              }`}
-            >
-              Sun Travel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onSetLayer('navRig', !snap.layers.navRig);
-                onClose();
-              }}
-              className={`py-1 rounded text-[10px] border cursor-pointer ${
-                snap.layers.navRig
-                  ? 'bg-indigo-600/80 text-white border-indigo-400 font-semibold'
-                  : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
-              }`}
-            >
-              Nav Rig
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onToggleDrawer();
-                onClose();
-              }}
-              className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10px] border cursor-pointer ${
-                drawerOpen
-                  ? 'bg-emerald-600/80 text-white border-emerald-400 font-semibold'
-                  : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
-              }`}
-            >
-              <Layers className="w-2.5 h-2.5" />
-              {drawerOpen ? 'Controls' : 'Controls'}
-            </button>
-          </div>
-        </div>
+        )}
       </div>
+
+      {/* Desktop / Tablet Side-Expanding Flyout Box */}
+      {!isMobile && activeFlyout && (
+        <div
+          style={{
+            left: flyoutLeft,
+            top: flyoutTop,
+            width: flyoutW,
+            transform: dragStyle?.transform,
+          }}
+          className="fixed max-h-[calc(100vh-20px)] overflow-y-auto drawer-scroll bg-[#0a101d]/94 backdrop-blur-md border border-slate-400/25 rounded-xl shadow-2xl text-xs text-slate-200 pointer-events-auto"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-3 py-2 bg-[#0a101d]/96 backdrop-blur-md border-b border-slate-400/20">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-100 truncate">
+              <Layers className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+              <span className="truncate">{FLYOUT_TITLES[activeFlyout]}</span>
+            </span>
+            <button
+              type="button"
+              title="Close side submenu"
+              aria-label="Close side submenu"
+              onClick={() => setActiveFlyout(null)}
+              className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer shrink-0 transition-colors"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+          <div className="p-2.5">{renderFlyoutBody(activeFlyout)}</div>
+        </div>
+      )}
     </div>
   );
 };

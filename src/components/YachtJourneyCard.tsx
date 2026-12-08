@@ -4,6 +4,7 @@ import {
   Compass,
   Gauge,
   Globe2,
+  Move,
   Pause,
   Play,
   Trophy,
@@ -11,12 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { WORLD_RECORD_YACHTS } from '../data/yachts';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
 import { YachtSnapshot } from '../types/earth';
 
 interface YachtJourneyCardProps {
   yacht: YachtSnapshot;
   globeMode: boolean;
-  navRigVisible: boolean;
+  rightDockOpen?: boolean;
   onClose: () => void;
   onSelectRoute: (routeId: string) => void;
   onSetPlaying: (playing: boolean) => void;
@@ -31,7 +33,7 @@ const SPEED_OPTIONS = [1, 500, 1500, 4000] as const;
 export const YachtJourneyCard: React.FC<YachtJourneyCardProps> = ({
   yacht,
   globeMode,
-  navRigVisible,
+  rightDockOpen = true,
   onClose,
   onSelectRoute,
   onSetPlaying,
@@ -40,6 +42,8 @@ export const YachtJourneyCard: React.FC<YachtJourneyCardProps> = ({
   onToggleBowView,
   onToggleGlobe,
 }) => {
+  const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
+
   const activeRoute =
     WORLD_RECORD_YACHTS.find((r) => r.id === yacht.activeRouteId) ?? WORLD_RECORD_YACHTS[0];
 
@@ -53,16 +57,22 @@ export const YachtJourneyCard: React.FC<YachtJourneyCardProps> = ({
 
   return (
     <aside
+      ref={setPanelRef}
+      style={dragStyle}
       aria-label="World-Record Yacht Journeys & Bow View"
-      className={`fixed top-[134px] z-20 w-[min(338px,calc(100vw-16px))] max-h-[calc(100vh-225px)] md:max-h-[calc(100vh-185px)] overflow-y-auto drawer-scroll bg-[#0a1120]/82 backdrop-blur-sm border border-teal-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
-        navRigVisible ? 'right-2 md:right-[264px]' : 'right-2 md:right-4'
-      }`}
+      className={`fixed top-[88px] z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-100px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-teal-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+        rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'
+      } ${isDragging ? 'ring-1 ring-teal-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Header + Upper-Right Red X Close Button */}
-      <div className="flex items-start justify-between gap-2">
+      {/* Draggable Header + Upper-Right Red X Close Button */}
+      <div
+        {...dragHandleProps}
+        className="flex items-start justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
+      >
         <div className="min-w-0">
           <div className="inline-flex items-center gap-1.5 text-[10.5px] uppercase tracking-wider font-semibold text-teal-300">
+            <Move className="w-3 h-3 text-slate-400 shrink-0" />
             <Anchor className="w-3.5 h-3.5 shrink-0" />
             <span>World-Record Yacht Voyages</span>
           </div>
@@ -74,6 +84,9 @@ export const YachtJourneyCard: React.FC<YachtJourneyCardProps> = ({
             <span>
               {activeRoute.yachtName} · {activeRoute.recordTime}
             </span>
+          </div>
+          <div className="text-[10px] text-slate-300 mt-0.5">
+            Black sea-surface tracks · Flat seas enabled
           </div>
         </div>
         <button

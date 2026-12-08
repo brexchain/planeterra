@@ -6,6 +6,7 @@ import { EngineSnapshot } from '../types/earth';
 interface CompassAndLegendProps {
   snap: EngineSnapshot;
   cupSun: { az: number; alt: number };
+  rightDockOpen?: boolean;
   getMinimapCanvas: () => HTMLCanvasElement | null;
   onCloseCoffeeCup: () => void;
   onCloseLegend: () => void;
@@ -24,6 +25,7 @@ const rgbStr = (c: number[]) => `rgb(${c.map((x) => Math.round(x * 255)).join(',
 export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
   snap,
   cupSun,
+  rightDockOpen = true,
   getMinimapCanvas,
   onCloseCoffeeCup,
   onCloseLegend,
@@ -181,35 +183,36 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
 
   return (
     <>
-      {/* Top-right rotating 3D compass */}
-      <div className="fixed top-4 right-4 z-10 w-24 h-24 pointer-events-none select-none">
+      {/* Compact rotating 3D compass positioned cleanly clear of right dock */}
+      <div
+        className={`hidden sm:block fixed top-[88px] left-1/2 -translate-x-1/2 md:translate-x-0 md:left-auto z-10 w-16 h-16 pointer-events-none select-none opacity-85 transition-[right] duration-150 ${
+          rightDockOpen ? 'md:right-[296px]' : 'md:right-4'
+        }`}
+      >
         <div
           style={{ transform: `rotate(${snap.compassDeg}deg)` }}
-          className="relative w-full h-full rounded-full border-2 border-sky-400/60 bg-[#0a1120]/68 shadow-lg"
+          className="relative w-full h-full rounded-full border border-sky-400/50 bg-[#0a101d]/68 shadow-lg"
         >
-          <span className="absolute left-1/2 top-1 -translate-x-1/2 font-bold text-xs text-rose-400">
+          <span className="absolute left-1/2 top-0.5 -translate-x-1/2 font-bold text-[10px] text-rose-400">
             N
           </span>
-          <span className="absolute right-2 top-1/2 -translate-y-1/2 font-bold text-xs text-slate-200">
+          <span className="absolute right-1.5 top-1/2 -translate-y-1/2 font-bold text-[10px] text-slate-200">
             {snap.compassEastLabel}
           </span>
-          <span className="absolute left-1/2 bottom-1 -translate-x-1/2 font-bold text-xs text-slate-200">
+          <span className="absolute left-1/2 bottom-0.5 -translate-x-1/2 font-bold text-[10px] text-slate-200">
             S
           </span>
-          <span className="absolute left-2 top-1/2 -translate-y-1/2 font-bold text-xs text-slate-200">
+          <span className="absolute left-1.5 top-1/2 -translate-y-1/2 font-bold text-[10px] text-slate-200">
             {snap.compassWestLabel}
           </span>
         </div>
-        <div className="absolute left-1/2 -top-3 -ml-1.5 w-0 h-0 border-l-[6px] border-r-[6px] border-b-[11px] border-l-transparent border-r-transparent border-b-amber-300" />
-        <div className="mt-1.5 text-center text-[10px] text-amber-200/90 font-mono-tabular whitespace-nowrap -mx-8">
-          {snap.compassHeading}
-        </div>
+        <div className="absolute left-1/2 -top-2 -ml-1 w-0 h-0 border-l-[4px] border-r-[4px] border-b-[7px] border-l-transparent border-r-transparent border-b-amber-300" />
       </div>
 
       {/* Coffee-cup caustic canvas with date, day of year & transparent flat Earth minimap + Red X */}
       {snap.layers.coffeeCup && (
         <div
-          className="fixed right-4 bottom-32 z-10 pointer-events-auto"
+          className="fixed left-4 bottom-4 z-10 pointer-events-auto"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <button
@@ -236,7 +239,9 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
       {/* Dynamic Legend */}
       {snap.layers.legend && (
         <div
-          className="hidden xl:block fixed right-4 bottom-3 z-10 w-[236px] bg-[#0a1120]/74 backdrop-blur-sm border border-slate-400/20 rounded-xl px-3 py-2.5 text-xs shadow-xl pointer-events-auto"
+          className={`hidden xl:block fixed bottom-3 z-10 w-[236px] bg-[#0a101d]/78 backdrop-blur-sm border border-slate-400/20 rounded-xl px-3 py-2.5 text-xs shadow-xl pointer-events-auto transition-[right] duration-150 ${
+            rightDockOpen ? 'right-[296px]' : 'right-4'
+          }`}
           onPointerDown={(e) => e.stopPropagation()}
         >
           <button

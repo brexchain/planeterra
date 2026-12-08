@@ -4,6 +4,7 @@ import {
   Gauge,
   Globe2,
   Mountain,
+  Move,
   Pause,
   Plane,
   Play,
@@ -11,12 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { COMMERCIAL_FLIGHTS } from '../data/flights';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
 import { FlightSnapshot } from '../types/earth';
 
 interface FlightCockpitCardProps {
   flight: FlightSnapshot;
   globeMode: boolean;
-  navRigVisible: boolean;
+  rightDockOpen?: boolean;
   onClose: () => void;
   onSelectRoute: (routeId: string) => void;
   onSetPlaying: (playing: boolean) => void;
@@ -32,7 +34,7 @@ const SPEED_OPTIONS = [1, 250, 1000, 3000] as const;
 export const FlightCockpitCard: React.FC<FlightCockpitCardProps> = ({
   flight,
   globeMode,
-  navRigVisible,
+  rightDockOpen = true,
   onClose,
   onSelectRoute,
   onSetPlaying,
@@ -42,6 +44,8 @@ export const FlightCockpitCard: React.FC<FlightCockpitCardProps> = ({
   onToggleCockpitView,
   onToggleGlobe,
 }) => {
+  const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
+
   const activeRoute =
     COMMERCIAL_FLIGHTS.find((r) => r.id === flight.activeRouteId) ?? COMMERCIAL_FLIGHTS[0];
 
@@ -53,16 +57,22 @@ export const FlightCockpitCard: React.FC<FlightCockpitCardProps> = ({
 
   return (
     <aside
+      ref={setPanelRef}
+      style={dragStyle}
       aria-label="Long-Haul Commercial Flights & Cockpit View"
-      className={`fixed top-[134px] z-20 w-[min(336px,calc(100vw-16px))] max-h-[calc(100vh-225px)] md:max-h-[calc(100vh-185px)] overflow-y-auto drawer-scroll bg-[#0a1120]/78 backdrop-blur-sm border border-sky-400/40 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
-        navRigVisible ? 'right-2 md:right-[264px]' : 'right-2 md:right-4'
-      }`}
+      className={`fixed top-[88px] z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-100px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-sky-400/40 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+        rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'
+      } ${isDragging ? 'ring-1 ring-sky-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Header + Upper-Right Red X Close Button */}
-      <div className="flex items-start justify-between gap-2">
+      {/* Draggable Header + Upper-Right Red X Close Button */}
+      <div
+        {...dragHandleProps}
+        className="flex items-start justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
+      >
         <div className="min-w-0">
           <div className="inline-flex items-center gap-1.5 text-[10.5px] uppercase tracking-wider font-semibold text-sky-300">
+            <Move className="w-3 h-3 text-slate-400 shrink-0" />
             <Plane className="w-3.5 h-3.5 shrink-0" />
             <span>Global Commercial Corridors</span>
           </div>

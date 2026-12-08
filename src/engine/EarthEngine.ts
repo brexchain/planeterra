@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ECLIPSES } from '../data/eclipses';
 import { LIDAR_ARCHAEOLOGY_SITES, LidarArchaeologySite } from '../data/lidarSites';
 import { buildAllPlaces } from '../data/places';
+import { SUBSEA_CABLES } from '../data/subseaCables';
 import {
   CernMagneticMode,
   ContextMenuState,
@@ -21,6 +22,7 @@ import {
   PlaceEntry,
   RideSpeedMode,
   RulerPoint,
+  SubseaCableSnapshot,
   TerrainMode,
   WasdTarget,
 } from '../types/earth';
@@ -65,8 +67,10 @@ import { createBathymetryFlowSystem, BathymetryFlowSystem } from './bathymetryFl
 import { createDisasterSystem, DisasterSystem } from './disasters';
 import { createFlightSystem, FlightSystem } from './flightRoutes';
 import { buildHistoricalMapTexture } from './historicalMaps';
+import { createIssSystem, IssSystem } from './issOrbit';
 import { createLeuchtturm, LeuchtturmHandle } from './lighthouse';
 import { createMagneticSystem, MagneticSystem } from './magnetism';
+import { createSubseaCableSystem, SubseaCableSystem } from './subseaCables';
 import { createWeatherSystem, WeatherSystem } from './weatherClouds';
 import { fetchPointLiveWeather } from './weatherData';
 import { createYachtSystem, YachtSystem } from './yachtRoutes';
@@ -101,7 +105,7 @@ vec3 morphP(vec2 q, float hh) {
 const TERRAIN_VERT = `
 precision highp float;
 uniform sampler2D uTex;
-uniform float uN, uHS, uK, uYoff, uFlatOcean, uMode;
+uniform float uN, uHS, uK, uYoff, uFlatOcean, uMode, uUnderside;
 varying vec2 vUv;
 varying float vH;
 varying vec3 vP;
@@ -111,7 +115,7 @@ void main() {
   vUv = uv;
   float h = texture2D(uTex, tuv(uv)).r;
   vH = h;
-  float hEff = (uFlatOcean > 0.5 && (uMode < 3.5 || uMode > 4.5)) ? max(h, 0.0) : h;
+  float hEff = (uFlatOcean > 0.5 && uUnderside < 0.5 && (uMode < 3.5 || uMode > 4.5)) ? max(h, 0.0) : h;
   vec3 p = position;
   p.z = hEff * uHS;
   vP = p;
@@ -122,7 +126,7 @@ void main() {
 const TERRAIN_FRAG = `
 precision highp float;
 uniform sampler2D uTex, uHistTex;
-uniform float uN, uHS, uCell, uMoonK, uGrat, uDN, uMode, uLOS, uObsAlt, uBand, uFacet, uSnow, uDecLag, uFlatOcean, uHistAlpha;
+uniform float uN, uHS, uCell, uMoonK, uGrat, uDN, uMode, uLOS, uObsAlt, uBand, uFacet, uSnow, uDecLag, uFlatOcean, uHistAlpha, uUnderside;
 uniform vec2 uSun, uMoon, uObsUv;
 varying vec2 vUv;
 varying float vH;
@@ -132,7 +136,7 @@ vec2 tuv(vec2 uv) { return (uv * (uN - 1.0) + 0.5) / uN; }
 float H(vec2 uv) { return texture2D(uTex, tuv(uv)).r; }
 float Heff(vec2 uv) {
   float v = H(uv);
-  return (uFlatOcean > 0.5 && (uMode < 3.5 || uMode > 4.5)) ? max(v, 0.0) : v;
+  return (uFlatOcean > 0.5 && uUnderside < 0.5 && (uMode < 3.5 || uMode > 4.5)) ? max(v, 0.0) : v;
 }
 
 vec3 landCol(float h) {
@@ -184,13 +188,18 @@ float visible(float h) {
   return 1.0;
 }
 
-float tempC(float lat, float h) {
+float tempC(float lat, float lonD, float h) {
   float la = radians(lat);
   float dc = uDecLag;
   float c = max(cos(la), 1e-4);
   float Hh = acos(clamp(-(sin(la) / c) * tan(dc), -1.0, 1.0));
   float Qn = max(Hh * sin(la) * sin(dc) + cos(la) * cos(dc) * sin(Hh), 0.0);
-  return -40.0 + 72.0 * pow(Qn, 0.6) - 6.5 * max(h, 0.0) / 1000.0;
+  // Eurasian winter continentality so Europe & Asia blanket white in Dec–Feb and thaw completely when the Sun returns to the Tropic of Cancer
+  float winterFactor = clamp(-dc / 0.409, 0.0, 1.0);
+  float eurasiaBand = smoothstep(35.0, 46.0, lat) * (1.0 - smoothstep(70.0, 78.0, lat))
+    * smoothstep(-12.0, 6.0, lonD) * (1.0 - smoothstep(138.0, 162.0, lonD));
+  float winterChill = -4.2 * winterFactor * eurasiaBand;
+  return -40.0 + 72.0 * pow(Qn, 0.6) + winterChill - 6.5 * max(h, 0.0) / 1000.0;
 }
 
 float gln(float g) { return 1.0 - smoothstep(0.0, 1.3 * fwidth(g), abs(fract(g - 0.5) - 0.5)); }
@@ -202,7 +211,7 @@ void main() {
   if (r > 1.0) discard;
 
   float h = vH;
-  bool flatOceanActive = (uFlatOcean > 0.5 && (uMode < 3.5 || uMode > 4.5));
+  bool flatOceanActive = (uFlatOcean > 0.5 && uUnderside < 0.5 && (uMode < 3.5 || uMode > 4.5));
   float hDisp = flatOceanActive ? max(h, 0.0) : h;
   float lat = 90.0 - 180.0 * r;
   float lonD = degrees(atan(p.x, -p.y));
@@ -234,7 +243,7 @@ void main() {
   }
 
   vec3 col = h <= 0.0
-    ? (flatOceanActive ? vec3(0.055, 0.165, 0.345) : seaCol(h))
+    ? (flatOceanActive ? vec3(0.11, 0.30, 0.56) : seaCol(h))
     : mix(landCol(h), antarcticaCol(h), smoothstep(-60.0, -64.0, lat));
 
   if (flatOceanActive && h <= 0.0) {
@@ -326,7 +335,7 @@ void main() {
   }
 
   if (uSnow > 0.5 && uMode < 0.5) {
-    float T = tempC(lat, h);
+    float T = tempC(lat, lonD, h);
     float nz = fract(sin(dot(floor(vUv * uN * 0.5), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
     float antarcticMask = smoothstep(-60.0, -64.0, lat);
     if (h > 1.0) {
@@ -354,6 +363,9 @@ void main() {
     float day = smoothstep(-0.12, 0.10, sa);
     float night = 0.2 + 0.22 * uMoonK * smoothstep(0.0, 0.5, ma);
     tint = mix(vec3(0.50, 0.62, 1.00) * night * 1.3, vec3(1.00, 0.97, 0.90), day);
+    if (uUnderside > 0.5 || (uMode > 3.5 && uMode < 4.5)) {
+      tint = max(tint, vec3(0.64));
+    }
     col += vec3(0.22, 0.08, 0.00) * smoothstep(-0.02, 0.10, sa) * (1.0 - smoothstep(0.10, 0.30, sa));
   }
   col *= relief * tint;
@@ -454,6 +466,7 @@ export class EarthEngine {
     uHistTex: { value: THREE.Texture | null };
     uHistAlpha: { value: number };
     uWireColor: { value: THREE.Color };
+    uUnderside: { value: number };
   };
 
   private terrainMat: THREE.ShaderMaterial;
@@ -534,6 +547,9 @@ export class EarthEngine {
   private bathymetryFlow: BathymetryFlowSystem;
   private flightSystem: FlightSystem;
   private yachtSystem: YachtSystem;
+  private prevFlatOceansBeforeYacht: boolean | null = null;
+  private cableSystem: SubseaCableSystem;
+  private issSystem: IssSystem;
   private weatherSystem: WeatherSystem;
   private disasterSystem: DisasterSystem;
   private skyDome: THREE.Mesh;
@@ -560,6 +576,8 @@ export class EarthEngine {
   private cockpitPitch = -0.22;
   private bowYaw = 0;
   private bowPitch = -0.06;
+  private issYaw = 0;
+  private issPitch = -0.82;
 
   // Distance ruler 3D objects
   private rulerGroup: THREE.Group;
@@ -567,6 +585,8 @@ export class EarthEngine {
   private rulerPins: THREE.Mesh[] = [];
   private rulerPoints: RulerPoint[] = [];
   private rulerActive = false;
+  private lastRulerUnderside = false;
+  private lastRulerGK = 0;
 
   // Labels
   private places: PlaceEntry[] = [];
@@ -634,6 +654,8 @@ export class EarthEngine {
     seaLines: false,
     flightRoutes: false,
     yachtRoutes: false,
+    subseaCables: false,
+    issOrbit: false,
     weatherClouds: false,
     disasters: false,
     historyMap: false,
@@ -834,6 +856,7 @@ export class EarthEngine {
       uHistTex: { value: this.historyFallbackTex },
       uHistAlpha: { value: 0 },
       uWireColor: { value: new THREE.Color(DEFAULT_WIREFRAME_COLOR) },
+      uUnderside: { value: 0 },
     };
 
     this.terrainMat = new THREE.ShaderMaterial({
@@ -1087,7 +1110,18 @@ export class EarthEngine {
 
     // World-Record Yacht Journeys & Bow View
     this.yachtSystem = createYachtSystem((lon, lat) => this.hAt(lon, lat));
+    this.yachtSystem.setResolution(window.innerWidth, window.innerHeight);
     this.disk.add(this.yachtSystem.group);
+
+    // Underwater Submarine Telecom Fiber Cables & Landing Stations
+    this.cableSystem = createSubseaCableSystem();
+    this.cableSystem.setResolution(window.innerWidth, window.innerHeight);
+    this.disk.add(this.cableSystem.group);
+
+    // International Space Station 408 km Orbit, Circular Cupola & Earth-wide Ground-Track Trails
+    this.issSystem = createIssSystem();
+    this.issSystem.setResolution(window.innerWidth, window.innerHeight);
+    this.disk.add(this.issSystem.group);
 
     // Real-time 3D clouds (Cumulus, Cumulonimbus, Stratus, Cirrus), wind advection & rain/snow
     this.weatherSystem = createWeatherSystem(() => this.emitSnapshot());
@@ -1240,6 +1274,25 @@ export class EarthEngine {
         }
       }
 
+      // Check 3D black subsea cables when visible and not actively placing ruler waypoints
+      if (this.layers.subseaCables && !this.rulerActive) {
+        this.ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+        this.raycaster.setFromCamera(this.ndc, this.camera);
+        this.disk.updateMatrixWorld();
+        const camD = this.camera.position.distanceTo(this.controls.target);
+        const hitCable = this.cableSystem.pickCableAtRay(
+          this.raycaster.ray,
+          this.disk.matrixWorld,
+          Math.max(5.5, camD * 0.015)
+        );
+        if (hitCable) {
+          this.cableSystem.setOptions({ selectedCableId: hitCable.id });
+          this.activePresetLabel = `${hitCable.name} · ${hitCable.lengthKm.toLocaleString('en-US')} km`;
+          this.emitSnapshot();
+          return;
+        }
+      }
+
       const hit = this.raycastTerrain(e.clientX, e.clientY);
       if (!hit) return;
 
@@ -1293,6 +1346,9 @@ export class EarthEngine {
       } else if (this.yachtSystem.getStateSnapshot().bowView) {
         this.bowYaw = THREE.MathUtils.clamp(this.bowYaw - dx * 0.0035, -1.85, 1.85);
         this.bowPitch = THREE.MathUtils.clamp(this.bowPitch - dy * 0.0035, -0.75, 0.75);
+      } else if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+        this.issYaw = this.issYaw - dx * 0.0035;
+        this.issPitch = THREE.MathUtils.clamp(this.issPitch - dy * 0.0035, -1.48, 0.25);
       }
     };
 
@@ -1328,9 +1384,10 @@ export class EarthEngine {
         }
       } else if (
         this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView ||
-        this.yachtSystem.getStateSnapshot().bowView
+        this.yachtSystem.getStateSnapshot().bowView ||
+        this.issSystem.getSnapshot(this.simT).cockpitView
       ) {
-        this.camera.fov = THREE.MathUtils.clamp(this.camera.fov + e.deltaY * 0.04, 28, 82);
+        this.camera.fov = THREE.MathUtils.clamp(this.camera.fov + e.deltaY * 0.04, 28, 86);
         this.camera.updateProjectionMatrix();
       }
     };
@@ -1378,6 +1435,9 @@ export class EarthEngine {
       this.magSystem.uniforms.uPixelRatio.value = pr;
       this.magSystem.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
       this.bathymetryFlow.uniforms.uPixelRatio.value = pr;
+      this.yachtSystem.setResolution(window.innerWidth, window.innerHeight);
+      this.cableSystem.setResolution(window.innerWidth, window.innerHeight);
+      this.issSystem.setResolution(window.innerWidth, window.innerHeight);
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
@@ -1601,7 +1661,9 @@ export class EarthEngine {
   }
 
   private effectiveH(h: number): number {
-    return this.layers.flatOceans && this.mode !== 'bathymetry' ? Math.max(0, h) : h;
+    return this.layers.flatOceans && this.mode !== 'bathymetry' && !this.isUnderside(this.flipDeg)
+      ? Math.max(0, h)
+      : h;
   }
 
   private inDisc(u: number, v: number): boolean {
@@ -1667,6 +1729,8 @@ export class EarthEngine {
     this.syncHistoryOverlay();
     this.bathymetryFlow.rebuildDepths((lon, lat) => this.hAt(lon, lat));
     this.flightSystem.invalidateArcs();
+    this.cableSystem.invalidateArcs();
+    this.issSystem.invalidateMorph();
     this.refreshLabels();
     this.rebuildRulerGeometry();
   }
@@ -1990,7 +2054,7 @@ export class EarthEngine {
 
     let prevT = tStart;
     let s0 = 0;
-    const step = 2;
+    const step = 1.5;
     for (let t = tStart; t <= tEnd; t += step) {
       const x = o.x + d.x * t;
       const y = o.y + d.y * t;
@@ -2104,14 +2168,19 @@ export class EarthEngine {
     }
     this.rulerPins = [];
 
+    const underside = this.isUnderside(this.flipDeg);
+    this.lastRulerUnderside = underside;
+    this.lastRulerGK = this.gK;
+
     if (this.rulerPoints.length === 0) return;
 
     const HS = this.uniforms.uHS.value;
     const pinGeo = new THREE.SphereGeometry(4.2, 14, 10);
+    const pinSign = underside ? -1 : 1;
 
     for (let i = 0; i < this.rulerPoints.length; i++) {
       const pt = this.rulerPoints[i];
-      const h = Math.max(this.hAt(pt.lon, pt.lat), 0) * HS + 3.5;
+      const h = this.effectiveH(this.hAt(pt.lon, pt.lat)) * HS + pinSign * 2.6;
       const pos = morphPos(((90 - pt.lat) / 180) * DISK_RAD, pt.lon, h, this.gK, this.gY);
       const pinMat = new THREE.MeshBasicMaterial({
         color: i === 0 ? 0xf59e0b : 0x2dd4bf,
@@ -2125,7 +2194,7 @@ export class EarthEngine {
 
     if (this.rulerPoints.length >= 2) {
       const linePts: number[] = [];
-      const stepsPerSeg = 36;
+      const stepsPerSeg = 72;
       for (let i = 0; i < this.rulerPoints.length - 1; i++) {
         const a = this.rulerPoints[i];
         const b = this.rulerPoints[i + 1];
@@ -2139,7 +2208,8 @@ export class EarthEngine {
           const r = Math.min(1, Math.hypot(x, y) / DISK_RAD);
           const lat = 90 - 180 * r;
           const lon = Math.atan2(x, -y) / RAD_DEG;
-          const h = Math.max(this.hAt(lon, lat), 0) * HS + 3.0;
+          const hBase = this.effectiveH(this.hAt(lon, lat));
+          const h = hBase * HS + pinSign * 1.6;
           const p = morphPos(((90 - lat) / 180) * DISK_RAD, lon, h, this.gK, this.gY);
           linePts.push(p.x, p.y, p.z);
         }
@@ -2150,7 +2220,7 @@ export class EarthEngine {
       const mat = new THREE.LineBasicMaterial({
         color: 0x2dd4bf,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.96,
       });
       this.rulerLine = new THREE.Line(geo, mat);
       this.rulerLine.frustumCulled = false;
@@ -2158,17 +2228,60 @@ export class EarthEngine {
     }
   }
 
-  private computeRulerStats(): { segmentsKm: number[]; totalKm: number } {
+  private computeRulerStats(): {
+    segmentsKm: number[];
+    totalKm: number;
+    seabedTotalKm: number;
+    minDepthM: number | null;
+    maxDepthM: number | null;
+  } {
     const segmentsKm: number[] = [];
     let totalKm = 0;
+    let seabedTotalKm = 0;
+    let minDepthM: number | null = null;
+    let maxDepthM: number | null = null;
+
+    for (const pt of this.rulerPoints) {
+      const hPt = this.hAt(pt.lon, pt.lat);
+      if (minDepthM === null || hPt < minDepthM) minDepthM = hPt;
+      if (maxDepthM === null || hPt > maxDepthM) maxDepthM = hPt;
+    }
+
+    const SUBSTEPS = 48;
     for (let i = 0; i < this.rulerPoints.length - 1; i++) {
       const a = this.rulerPoints[i];
       const b = this.rulerPoints[i + 1];
       const km = haversineKm(a.lat, a.lon, b.lat, b.lon);
       segmentsKm.push(km);
       totalKm += km;
+
+      const [ax, ay] = lonLatToPlaneXY(a.lon, a.lat);
+      const [bx, by] = lonLatToPlaneXY(b.lon, b.lat);
+      let prevLat = a.lat;
+      let prevLon = a.lon;
+      let prevH = this.hAt(prevLon, prevLat);
+      if (minDepthM === null || prevH < minDepthM) minDepthM = prevH;
+      if (maxDepthM === null || prevH > maxDepthM) maxDepthM = prevH;
+
+      for (let s = 1; s <= SUBSTEPS; s++) {
+        const t = s / SUBSTEPS;
+        const x = ax + (bx - ax) * t;
+        const y = ay + (by - ay) * t;
+        const r = Math.min(1, Math.hypot(x, y) / DISK_RAD);
+        const lat = 90 - 180 * r;
+        const lon = Math.atan2(x, -y) / RAD_DEG;
+        const h = this.hAt(lon, lat);
+        if (h < minDepthM) minDepthM = h;
+        if (h > maxDepthM) maxDepthM = h;
+        const dFlatKm = haversineKm(prevLat, prevLon, lat, lon);
+        const dVertKm = (h - prevH) / 1000;
+        seabedTotalKm += Math.hypot(dFlatKm, dVertKm);
+        prevLat = lat;
+        prevLon = lon;
+        prevH = h;
+      }
     }
-    return { segmentsKm, totalKm };
+    return { segmentsKm, totalKm, seabedTotalKm, minDepthM, maxDepthM };
   }
 
   /* ---------- Controls & Mode Setters ---------- */
@@ -2176,7 +2289,7 @@ export class EarthEngine {
     const prevMode = this.mode;
     this.mode = mode;
     const modeIdx =
-      mode === 'terrain' || mode === 'weather'
+      mode === 'terrain' || mode === 'seasons' || mode === 'weather'
         ? 0
         : mode === 'infrared'
           ? 1
@@ -2199,6 +2312,62 @@ export class EarthEngine {
       if (this.gTarget) this.toggleGlobe(false);
     }
 
+    if (mode === 'seasons') {
+      if (this.localGroundState.active) this.exitLocalGroundExplorer();
+      if (this.eyeView) this.toggleEyeView(false, true);
+      if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+        this.toggleFlightCockpitView(false);
+      }
+      if (this.yachtSystem.getStateSnapshot().bowView) {
+        this.toggleYachtBowView(false);
+      }
+      if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+        this.toggleIssCockpitView(false);
+      }
+      this.stopRide();
+      this.activeEclipseId = null;
+      this.animateFlipTo(0);
+      this.layers.seasonalSnow = true;
+      this.uniforms.uSnow.value = 1;
+      this.layers.sunTrack = true;
+      this.layers.sunMoon = true;
+      this.layers.dayNight = true;
+      this.uniforms.uDN.value = 1;
+      this.layers.flatOceans = false;
+      this.uniforms.uFlatOcean.value = 0;
+      this.prevFlatOceansBeforeYacht = null;
+
+      // Start deep Eurasian winter (Jan 18, 09:00 UTC daytime over Europe & Asia) and animate day-by-day toward Tropic of Cancer summer melt
+      const yr = new Date(this.simT).getUTCFullYear();
+      this.simT = Date.UTC(yr, 0, 18, 9, 0, 0);
+      this.anaMode = true;
+      this.anaAcc = 0;
+      this.timeDir = 1;
+      this.speedValue = 'ana';
+      this.speed = 0;
+
+      // Tilted overview from ~ISS orbital height framing Europe & Asia snow and Tropic of Cancer
+      const focusLat = 50;
+      const focusLon = 48;
+      this.setObserver(focusLon, focusLat, null, 'Europe & Asia');
+      if (this.gTarget) {
+        const dir = sphDir(focusLat, focusLon);
+        const side = new THREE.Vector3(-dir.z, 0, dir.x).normalize();
+        const tgt = dir.clone().multiplyScalar(285);
+        const pos = dir.clone().multiplyScalar(510).addScaledVector(side, -135).add(new THREE.Vector3(0, -55, 0));
+        this.goal = { pos, tgt, n: 0 };
+      } else {
+        const sEu = ((90 - focusLat) / 180) * DISK_RAD;
+        const pEu = morphPos(sEu, focusLon, 0, this.gK, this.gY);
+        this.goal = {
+          pos: pEu.clone().add(new THREE.Vector3(-125, 210, 315)),
+          tgt: pEu.clone().add(new THREE.Vector3(18, -8, -10)),
+          n: 0,
+        };
+      }
+      this.activePresetLabel = 'Seasons · Europe & Asia Snow Cycle';
+    }
+
     if (mode === 'weather') {
       this.layers.weatherClouds = true;
       this.weatherSystem.setVisible(true);
@@ -2213,6 +2382,7 @@ export class EarthEngine {
       this.layers.trenchLabels = true;
       this.layers.flatOceans = false;
       this.uniforms.uFlatOcean.value = 0;
+      this.prevFlatOceansBeforeYacht = null;
       if (!this.goal) {
         this.goal = { pos: new THREE.Vector3(0, 1250, 1450), tgt: new THREE.Vector3(), n: 0 };
       }
@@ -2339,6 +2509,9 @@ export class EarthEngine {
       if (this.yachtSystem.getStateSnapshot().bowView) {
         this.yachtSystem.setBowView(false);
       }
+      if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+        this.issSystem.setCockpitView(false);
+      }
       if (this.eyeView) this.toggleEyeView(false, true);
       this.stopRide();
       this.goal = null;
@@ -2363,11 +2536,38 @@ export class EarthEngine {
     this.emitSnapshot();
   }
 
+  private syncYachtFlatOceans(turningOn: boolean) {
+    if (turningOn) {
+      if (this.prevFlatOceansBeforeYacht === null) {
+        this.prevFlatOceansBeforeYacht = this.layers.flatOceans;
+      }
+      if (!this.layers.flatOceans) {
+        this.layers.flatOceans = true;
+        this.uniforms.uFlatOcean.value = 1;
+        this.refreshLabels();
+        this.applyObserver();
+        this.rebuildRulerGeometry();
+      }
+      this.yachtSystem.invalidateTracks();
+    } else if (this.prevFlatOceansBeforeYacht !== null) {
+      const restore = this.prevFlatOceansBeforeYacht;
+      this.prevFlatOceansBeforeYacht = null;
+      if (this.layers.flatOceans !== restore) {
+        this.layers.flatOceans = restore;
+        this.uniforms.uFlatOcean.value = restore ? 1 : 0;
+        this.refreshLabels();
+        this.applyObserver();
+        this.rebuildRulerGeometry();
+      }
+    }
+  }
+
   /* ---------- World-Record Yacht Journeys & Bow View ---------- */
   public selectYachtRoute(routeId: string) {
     this.yachtSystem.selectRoute(routeId);
     this.layers.yachtRoutes = true;
     this.yachtSystem.setVisible(true);
+    this.syncYachtFlatOceans(true);
     const ySnap = this.yachtSystem.getStateSnapshot();
     if (!ySnap.bowView) {
       this.focusCameraOnGeo(ySnap.curLat, ySnap.curLon, 380);
@@ -2400,12 +2600,16 @@ export class EarthEngine {
       if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
         this.flightSystem.setCockpitView(false);
       }
+      if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+        this.issSystem.setCockpitView(false);
+      }
       if (this.eyeView) this.toggleEyeView(false, true);
       this.stopRide();
       this.goal = null;
       this.animateFlipTo(0);
       this.layers.yachtRoutes = true;
       this.yachtSystem.setVisible(true);
+      this.syncYachtFlatOceans(true);
       this.yachtSystem.setBowView(true);
       this.controls.enabled = false;
       this.bowYaw = 0;
@@ -2421,6 +2625,151 @@ export class EarthEngine {
       const ySnap = this.yachtSystem.getStateSnapshot();
       this.focusCameraOnGeo(ySnap.curLat, ySnap.curLon, 340);
     }
+    this.emitSnapshot();
+  }
+
+  /* ---------- Underwater Submarine Telecom Cables ---------- */
+  public setSubseaCableOptions(opts: Partial<Omit<SubseaCableSnapshot, 'activeCount'>>) {
+    if (opts.enabled !== undefined) {
+      this.layers.subseaCables = opts.enabled;
+      this.cableSystem.setVisible(opts.enabled);
+    }
+    const { enabled: _ignored, ...rest } = opts;
+    if (Object.keys(rest).length > 0) {
+      this.cableSystem.setOptions(rest);
+    }
+    this.emitSnapshot();
+  }
+
+  public focusSubseaCable(cableId: string) {
+    const cable = SUBSEA_CABLES.find((c) => c.id === cableId);
+    if (!cable) return;
+    if (this.localGroundState.active) this.exitLocalGroundExplorer();
+    if (this.eyeView) this.toggleEyeView(false, true);
+    this.layers.subseaCables = true;
+    this.cableSystem.setVisible(true);
+    const regionKey: Record<typeof cable.region, keyof Omit<SubseaCableSnapshot, 'activeCount'>> = {
+      transatlantic: 'showTransatlantic',
+      transpacific: 'showTranspacific',
+      'eurasia-africa': 'showEurasiaAfrica',
+      'americas-polar': 'showAmericasPolar',
+    };
+    this.cableSystem.setOptions({
+      selectedCableId: cable.id,
+      seabedMode: true,
+      [regionKey[cable.region]]: true,
+    });
+    const mid = cable.waypoints[Math.floor(cable.waypoints.length / 2)];
+    if (mid) {
+      this.focusCameraOnGeo(mid[1], mid[0], this.gTarget ? 540 : 680);
+    }
+    this.activePresetLabel = `${cable.name} (${cable.lengthKm.toLocaleString('en-US')} km)`;
+    this.emitSnapshot();
+  }
+
+  public inspectBottomSeabedCables() {
+    this.layers.subseaCables = true;
+    this.cableSystem.setVisible(true);
+    this.cableSystem.setOptions({ seabedMode: true });
+    this.setMode('bathymetry');
+  }
+
+  public traceCableOnRuler(cableId?: string) {
+    const targetId = cableId ?? this.cableSystem.getSnapshot().selectedCableId;
+    const cable = SUBSEA_CABLES.find((c) => c.id === targetId);
+    if (!cable) return;
+    this.rulerPoints = cable.waypoints.map(([lon, lat], idx) => ({
+      id: `${cable.id}-${idx}-${Date.now()}`,
+      lat,
+      lon,
+      alt: this.hAt(lon, lat),
+    }));
+    this.rulerActive = false;
+    this.rebuildRulerGeometry();
+    this.activePresetLabel = `${cable.name} · ${cable.lengthKm.toLocaleString('en-US')} km`;
+    this.emitSnapshot();
+  }
+
+  /* ---------- ISS Orbit, Circular Cupola Cockpit & Earth-Wide Trail Lines ---------- */
+  public setIssActive(active: boolean) {
+    this.layers.issOrbit = active;
+    this.issSystem.setActive(active);
+    if (!active && this.issSystem.getSnapshot(this.simT).cockpitView) {
+      this.toggleIssCockpitView(false);
+      return;
+    }
+    this.emitSnapshot();
+  }
+
+  public toggleIssCockpitView(force?: boolean) {
+    const cur = this.issSystem.getSnapshot(this.simT).cockpitView;
+    const next = force !== undefined ? force : !cur;
+    if (next === cur) return;
+
+    if (next) {
+      if (this.localGroundState.active) this.exitLocalGroundExplorer();
+      if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+        this.flightSystem.setCockpitView(false);
+      }
+      if (this.yachtSystem.getStateSnapshot().bowView) {
+        this.yachtSystem.setBowView(false);
+      }
+      if (this.eyeView) this.toggleEyeView(false, true);
+      this.stopRide();
+      this.goal = null;
+      this.animateFlipTo(0);
+      this.layers.issOrbit = true;
+      this.issSystem.setActive(true);
+      this.issSystem.setCockpitView(true);
+      this.controls.enabled = false;
+      this.issYaw = 0;
+      this.issPitch = -0.82;
+      this.camera.fov = 68;
+      this.camera.updateProjectionMatrix();
+    } else {
+      this.issSystem.setCockpitView(false);
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = 50;
+      this.camera.updateProjectionMatrix();
+      this.controls.enabled = true;
+      const iSnap = this.issSystem.getSnapshot(this.simT);
+      this.focusCameraOnGeo(iSnap.curLat, iSnap.curLon, 560);
+    }
+    this.emitSnapshot();
+  }
+
+  public setIssPlaying(playing: boolean) {
+    this.issSystem.setPlaying(playing);
+    this.emitSnapshot();
+  }
+
+  public setIssSpeed(speedMult: number) {
+    this.issSystem.setSpeedMult(speedMult);
+    this.emitSnapshot();
+  }
+
+  public setIssTrailEnabled(enabled: boolean) {
+    this.issSystem.setTrailEnabled(enabled);
+    this.emitSnapshot();
+  }
+
+  public setIssTrailColor(hex: string) {
+    this.issSystem.setTrailColor(hex);
+    this.emitSnapshot();
+  }
+
+  public setIssTrailThickness(px: number) {
+    this.issSystem.setTrailThickness(px);
+    this.emitSnapshot();
+  }
+
+  public setIssShowFutureArc(show: boolean) {
+    this.issSystem.setShowFutureArc(show);
+    this.emitSnapshot();
+  }
+
+  public clearIssTrail() {
+    this.issSystem.clearTrail();
     this.emitSnapshot();
   }
 
@@ -2644,7 +2993,10 @@ export class EarthEngine {
 
   private focusCameraOnGeo(lat: number, lon: number, dist = 460, scenicSky = false) {
     const s = ((90 - lat) / 180) * DISK_RAD;
-    const h = Math.max(0, this.hAt(lon, lat)) * this.uniforms.uHS.value;
+    const hVal = this.isUnderside(this.flipTargetDeg) || this.mode === 'bathymetry'
+      ? this.hAt(lon, lat)
+      : Math.max(0, this.hAt(lon, lat));
+    const h = hVal * this.uniforms.uHS.value;
     const pLocal = morphPos(s, lon, h, this.gK, this.gY);
     if (this.gTarget) {
       const dir = sphDir(lat, lon);
@@ -2688,9 +3040,16 @@ export class EarthEngine {
         n: 0,
       };
     } else {
+      const targetRad = this.flipTargetDeg * RAD_DEG;
+      const eul = new THREE.Euler(
+        this.flipAxis === 'x' ? targetRad : 0,
+        0,
+        this.flipAxis === 'z' ? targetRad : 0
+      );
+      const pWorld = pLocal.clone().applyEuler(eul);
       this.goal = {
-        pos: pLocal.clone().add(new THREE.Vector3(0, dist * 0.55, dist * 0.75)),
-        tgt: pLocal,
+        pos: pWorld.clone().add(new THREE.Vector3(0, dist * 0.55, dist * 0.75)),
+        tgt: pWorld,
         n: 0,
       };
     }
@@ -2726,6 +3085,7 @@ export class EarthEngine {
     if (key === 'wireframe' && this.wire) this.wire.visible = Boolean(value);
     if (key === 'seasonalSnow') this.uniforms.uSnow.value = value ? 1 : 0;
     if (key === 'flatOceans') {
+      this.prevFlatOceansBeforeYacht = null;
       this.uniforms.uFlatOcean.value = value ? 1 : 0;
       this.refreshLabels();
       this.applyObserver();
@@ -2748,8 +3108,19 @@ export class EarthEngine {
     }
     if (key === 'yachtRoutes') {
       this.yachtSystem.setVisible(Boolean(value));
+      this.syncYachtFlatOceans(Boolean(value));
       if (!value && this.yachtSystem.getStateSnapshot().bowView) {
         this.toggleYachtBowView(false);
+        return;
+      }
+    }
+    if (key === 'subseaCables') {
+      this.cableSystem.setVisible(Boolean(value));
+    }
+    if (key === 'issOrbit') {
+      this.issSystem.setActive(Boolean(value));
+      if (!value && this.issSystem.getSnapshot(this.simT).cockpitView) {
+        this.toggleIssCockpitView(false);
         return;
       }
     }
@@ -2853,14 +3224,15 @@ export class EarthEngine {
     this.gTarget = next ? 1 : 0;
     const inCockpit = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView;
     const inBow = this.yachtSystem.getStateSnapshot().bowView;
+    const inIss = this.issSystem.getSnapshot(this.simT).cockpitView;
     if (next) {
       if (this.eyeView) this.toggleEyeView(false);
       this.stopRide();
       this.animateFlipTo(0);
-      if (!inCockpit && !inBow) {
+      if (!inCockpit && !inBow && !inIss) {
         this.goal = { pos: new THREE.Vector3(0, 330, 1050), tgt: new THREE.Vector3(), n: 0 };
       }
-    } else if (!inCockpit && !inBow) {
+    } else if (!inCockpit && !inBow && !inIss) {
       this.goal = { pos: new THREE.Vector3(0, 1250, 1450), tgt: new THREE.Vector3(), n: 0 };
     }
     this.emitSnapshot();
@@ -2874,6 +3246,9 @@ export class EarthEngine {
     }
     if (this.yachtSystem.getStateSnapshot().bowView) {
       this.toggleYachtBowView(false);
+    }
+    if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+      this.toggleIssCockpitView(false);
     }
     this.stopRide();
     if (this.gTarget) {
@@ -2901,6 +3276,9 @@ export class EarthEngine {
     }
     if (this.yachtSystem.getStateSnapshot().bowView) {
       this.toggleYachtBowView(false);
+    }
+    if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+      this.toggleIssCockpitView(false);
     }
     const a = astro(this.simT);
     if (which === 'moon') {
@@ -2936,6 +3314,10 @@ export class EarthEngine {
     }
     if (next && this.yachtSystem.getStateSnapshot().bowView) {
       this.yachtSystem.setBowView(false);
+      this.camera.up.set(0, 1, 0);
+    }
+    if (next && this.issSystem.getSnapshot(this.simT).cockpitView) {
+      this.issSystem.setCockpitView(false);
       this.camera.up.set(0, 1, 0);
     }
     this.eyeView = next;
@@ -2998,6 +3380,9 @@ export class EarthEngine {
     }
     if (this.yachtSystem.getStateSnapshot().bowView) {
       this.yachtSystem.setBowView(false);
+    }
+    if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+      this.issSystem.setCockpitView(false);
     }
     this.stopRide();
     this.goal = null;
@@ -3083,6 +3468,9 @@ export class EarthEngine {
     }
     if (this.yachtSystem.getStateSnapshot().bowView) {
       this.yachtSystem.setBowView(false);
+    }
+    if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+      this.issSystem.setCockpitView(false);
     }
     this.stopRide();
     this.goal = null;
@@ -3548,6 +3936,12 @@ export class EarthEngine {
       this.camera.fov = 50;
       this.camera.updateProjectionMatrix();
     }
+    if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+      this.issSystem.setCockpitView(false);
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = 50;
+      this.camera.updateProjectionMatrix();
+    }
     this.animateFlipTo(0);
     this.goal = null;
     this.ride = mode;
@@ -3708,6 +4102,9 @@ export class EarthEngine {
     if (this.yachtSystem.getStateSnapshot().bowView) {
       this.yachtSystem.setBowView(false);
     }
+    if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+      this.issSystem.setCockpitView(false);
+    }
 
     if (e.name.includes('CERN LHC')) {
       if (!this.cernActive) {
@@ -3787,6 +4184,10 @@ export class EarthEngine {
       void this.enterLocalGroundExplorer();
       return;
     }
+    if (name === 'seasonsEurasia') {
+      this.setMode('seasons');
+      return;
+    }
     if (this.localGroundState.active) {
       this.exitLocalGroundExplorer();
     }
@@ -3801,6 +4202,13 @@ export class EarthEngine {
     if (this.eyeView) this.toggleEyeView(false);
     if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
       this.flightSystem.setCockpitView(false);
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = 50;
+      this.camera.updateProjectionMatrix();
+      this.controls.enabled = true;
+    }
+    if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+      this.issSystem.setCockpitView(false);
       this.camera.up.set(0, 1, 0);
       this.camera.fov = 50;
       this.camera.updateProjectionMatrix();
@@ -4220,6 +4628,13 @@ export class EarthEngine {
       this.camera.updateProjectionMatrix();
       this.controls.enabled = true;
     }
+    if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+      this.issSystem.setCockpitView(false);
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = 50;
+      this.camera.updateProjectionMatrix();
+      this.controls.enabled = true;
+    }
     if (this.eyeView) this.toggleEyeView(false);
     if (this.mode === 'magneticOnly') this.setMode('terrain');
     this.animateFlipTo(0);
@@ -4316,10 +4731,11 @@ export class EarthEngine {
       this.lastTime = now;
 
       if (this.anaMode) {
+        const anaStepSec = this.mode === 'seasons' ? 0.055 : 0.12;
         this.anaAcc += dt;
-        while (this.anaAcc > 0.12) {
+        while (this.anaAcc > anaStepSec) {
           this.simT += 864e5 * this.timeDir;
-          this.anaAcc -= 0.12;
+          this.anaAcc -= anaStepSec;
         }
       } else {
         this.simT += dt * 1000 * this.speed;
@@ -4520,6 +4936,13 @@ export class EarthEngine {
       this.disk.rotation.x = this.flipAxis === 'x' ? flipRad : 0;
       this.disk.rotation.z = this.flipAxis === 'z' ? flipRad : 0;
       const underside = this.isUnderside(this.flipDeg);
+      this.uniforms.uUnderside.value = underside ? 1 : 0;
+      if (
+        this.rulerPoints.length > 0 &&
+        (underside !== this.lastRulerUnderside || Math.abs(this.gK - this.lastRulerGK) > 1e-4)
+      ) {
+        this.rebuildRulerGeometry();
+      }
 
       // Sync Arctic Northern Lights curtains (flat disk & glober, synced with magnetic dots)
       this.auroraSystem.setVisible(this.layers.aurora && !isBathy && !underside);
@@ -4572,6 +4995,29 @@ export class EarthEngine {
         this.layers.flatOceans
       );
       const yachtSnapNow = this.yachtSystem.getStateSnapshot();
+
+      // Step Underwater Submarine Telecom Fiber Cables
+      const showCables = this.layers.subseaCables && !isMagOnly;
+      this.cableSystem.group.visible = showCables;
+      if (showCables) {
+        this.cableSystem.step(
+          dt,
+          (lon, lat) => this.hAt(lon, lat),
+          this.uniforms.uHS.value,
+          this.gK,
+          this.gY,
+          this.gm,
+          underside
+        );
+      }
+
+      // Step ISS 408 km Orbit, Circular Cupola & Earth-wide ground-track trail
+      const showIss = this.layers.issOrbit && !isMagOnly && !underside;
+      this.issSystem.group.visible = showIss;
+      if (showIss) {
+        this.issSystem.step(dt, this.simT, this.gK, this.gY);
+      }
+      const issSnapNow = this.issSystem.getSnapshot(this.simT);
 
       // Step real-time 3D Weather Clouds, wind advection & rain/snow shafts
       const showWx = this.layers.weatherClouds && !isMagOnly && !underside;
@@ -4663,6 +5109,26 @@ export class EarthEngine {
         this.camera.position.copy(camPos);
         this.camera.up.copy(upWorld);
         this.camera.lookAt(camPos.clone().addScaledVector(lookDir, 220));
+      } else if (issSnapNow.cockpitView) {
+        this.controls.enabled = false;
+        this.disk.updateMatrixWorld();
+        this.issSystem.getCupolaTransform(this.gK, this.gY, this._v3, this._v3b, this._v3c);
+        const posWorld = this._v3.applyMatrix4(this.disk.matrixWorld);
+        const fwdWorld = this._v3b.transformDirection(this.disk.matrixWorld).normalize();
+        const upWorld = this._v3c.transformDirection(this.disk.matrixWorld).normalize();
+        const rightWorld = new THREE.Vector3().crossVectors(fwdWorld, upWorld).normalize();
+
+        const cosP = Math.cos(this.issPitch);
+        const lookDir = new THREE.Vector3()
+          .addScaledVector(fwdWorld, Math.cos(this.issYaw) * cosP)
+          .addScaledVector(rightWorld, Math.sin(this.issYaw) * cosP)
+          .addScaledVector(upWorld, Math.sin(this.issPitch))
+          .normalize();
+
+        const camPos = posWorld.clone().addScaledVector(upWorld, 0.4);
+        this.camera.position.copy(camPos);
+        this.camera.up.copy(upWorld);
+        this.camera.lookAt(camPos.clone().addScaledVector(lookDir, 240));
       } else {
         this.camera.up.set(0, 1, 0);
         if (this.goal) {
@@ -4810,7 +5276,7 @@ export class EarthEngine {
         this.npcHintEl.style.display = 'none';
       }
 
-      if (!this.eyeView && !flightSnapNow.cockpitView && !yachtSnapNow.bowView) {
+      if (!this.eyeView && !flightSnapNow.cockpitView && !yachtSnapNow.bowView && !issSnapNow.cockpitView) {
         this.leuchtturm.group.visible = true;
         const camDist = this.camera.position.distanceTo(this.leuchtturm.group.position);
         this.leuchtturm.update(timeSec, camDist);
@@ -5315,6 +5781,7 @@ export class EarthEngine {
       // Update procedural atmospheric Sky Dome & horizon haze for Eye View, Bow View and low-altitude scenic city framing
       const inCockpit = flightSnapNow.cockpitView;
       const inBow = yachtSnapNow.bowView;
+      const inIssCupola = issSnapNow.cockpitView;
       const gObsSky = this.obsGeo();
       const sAltObs = azAlt(gObsSky.lat, gObsSky.lon, a.sLat, a.sLon).alt;
       const dayFactor = THREE.MathUtils.clamp((sAltObs + 10) / 38, 0, 1);
@@ -5324,7 +5791,7 @@ export class EarthEngine {
           : this.gm < 0.001 && !underside && !isMagOnly && curCamDist < 380
             ? THREE.MathUtils.clamp((380 - curCamDist) / 220, 0, 0.92)
             : 0;
-      const skyOp = inCockpit ? 0 : inBow ? 0.78 : lowCamSky;
+      const skyOp = inCockpit || inIssCupola ? 0 : inBow ? 0.78 : lowCamSky;
       this.skyUniforms.uOpacity.value = skyOp;
       this.skyDome.visible = skyOp > 0.01;
       if (this.skyDome.visible) {
@@ -5576,9 +6043,14 @@ export class EarthEngine {
         points: [...this.rulerPoints],
         segmentsKm: rulerStats.segmentsKm,
         totalKm: rulerStats.totalKm,
+        seabedTotalKm: rulerStats.seabedTotalKm,
+        minDepthM: rulerStats.minDepthM,
+        maxDepthM: rulerStats.maxDepthM,
       },
       flight: this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)),
       yacht: this.yachtSystem.getStateSnapshot(),
+      cables: this.cableSystem.getSnapshot(),
+      iss: this.issSystem.getSnapshot(this.simT),
       weather: this.weatherSystem.getSnapshot(),
       disasters: this.disasterSystem.getSnapshot(),
       localGround: { ...this.localGroundState },
@@ -5638,6 +6110,8 @@ export class EarthEngine {
     this.bathymetryFlow.dispose();
     this.flightSystem.dispose();
     this.yachtSystem.dispose();
+    this.cableSystem.dispose();
+    this.issSystem.dispose();
     this.weatherSystem.dispose();
     this.disasterSystem.dispose();
 

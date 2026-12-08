@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   Anchor,
+  Cable,
   ChevronDown,
   ChevronRight,
   Cloud,
@@ -9,6 +10,7 @@ import {
   Eclipse,
   Eye,
   Flame,
+  Gauge,
   Globe2,
   Info,
   LocateFixed,
@@ -16,24 +18,34 @@ import {
   MapPin,
   Moon,
   Mountain,
+  Move,
+  Orbit,
+  Pause,
   Plane,
+  Play,
   RefreshCw,
+  Ruler,
   ScrollText,
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Trash2,
   Trophy,
+  Video,
   Waves,
   X,
 } from 'lucide-react';
-import { useSwipeAway } from '../hooks/useSwipeAway';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
+import { LighthouseIcon } from './LighthouseIcon';
 import { ECLIPSES } from '../data/eclipses';
 import { LIDAR_ARCHAEOLOGY_SITES } from '../data/lidarSites';
 import { CITIES_BY_CONTINENT, PEAKS, PRESETS, TRENCHES } from '../data/places';
+import { SUBSEA_CABLES } from '../data/subseaCables';
 import { WORLD_RECORDS, WorldRecordCategory } from '../data/worldRecords';
 import { WORLD_RECORD_YACHTS } from '../data/yachts';
 import { WIREFRAME_COLOR_SWATCHES } from '../engine/astronomy';
 import { HISTORICAL_MAPS } from '../engine/historicalMaps';
+import { ISS_TRAIL_COLORS } from '../engine/issOrbit';
 import {
   CernMagneticMode,
   EclipseEntry,
@@ -42,6 +54,7 @@ import {
   LayerToggles,
   MagneticFlowMode,
   MagneticPresetId,
+  SubseaCableSnapshot,
   TerrainMode,
 } from '../types/earth';
 import { NasaLidarScanCard } from './NasaLidarScanCard';
@@ -54,9 +67,39 @@ interface ControlDrawerProps {
   flightHudOpen: boolean;
   yachtHudOpen: boolean;
   weatherPanelOpen: boolean;
+  issHudOpen: boolean;
   onToggleFlightHud: () => void;
   onToggleYachtHud: () => void;
   onToggleWeatherPanel: () => void;
+  onToggleIssHud: () => void;
+  onToggleIssCupola: () => void;
+  onSetIssPlaying: (playing: boolean) => void;
+  onSetIssSpeed: (mult: number) => void;
+  onSetIssTrailEnabled: (enabled: boolean) => void;
+  onSetIssTrailColor: (hex: string) => void;
+  onSetIssTrailThickness: (px: number) => void;
+  onSetIssShowFutureArc: (show: boolean) => void;
+  onClearIssTrail: () => void;
+  onSetSubseaCableOptions: (
+    opts: Partial<
+      Pick<
+        SubseaCableSnapshot,
+        | 'enabled'
+        | 'showPulses'
+        | 'showStations'
+        | 'showTransatlantic'
+        | 'showTranspacific'
+        | 'showEurasiaAfrica'
+        | 'showAmericasPolar'
+        | 'seabedMode'
+        | 'selectedCableId'
+      >
+    >
+  ) => void;
+  onFocusSubseaCable: (cableId: string) => void;
+  onInspectBottomCables: () => void;
+  onToggleRuler: () => void;
+  onTraceCableOnRuler: (cableId?: string) => void;
   onLaunchYachtRecord: (routeId: string, bowView?: boolean) => void;
   onLaunchFlightRecord: (routeId: string, cockpitView?: boolean) => void;
   onSelectPlace: (placeId: string) => void;
@@ -96,6 +139,18 @@ interface ControlDrawerProps {
   gpsBusy?: boolean;
 }
 
+const ISS_SPEED_MIN = 1;
+const ISS_SPEED_MAX = 3600;
+const ISS_SPEED_LOG = Math.log(ISS_SPEED_MAX / ISS_SPEED_MIN);
+function issSpeedToNorm(speed: number): number {
+  const clamped = Math.max(ISS_SPEED_MIN, Math.min(ISS_SPEED_MAX, speed));
+  return Math.log(clamped / ISS_SPEED_MIN) / ISS_SPEED_LOG;
+}
+function normToIssSpeed(norm: number): number {
+  const val = ISS_SPEED_MIN * Math.exp(Math.max(0, Math.min(1, norm)) * ISS_SPEED_LOG);
+  return val < 10 ? Math.max(1, Math.round(val)) : Math.round(val / 5) * 5;
+}
+
 export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   open,
   onToggleOpen,
@@ -103,9 +158,24 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   flightHudOpen,
   yachtHudOpen,
   weatherPanelOpen,
+  issHudOpen,
   onToggleFlightHud,
   onToggleYachtHud,
   onToggleWeatherPanel,
+  onToggleIssHud,
+  onToggleIssCupola,
+  onSetIssPlaying,
+  onSetIssSpeed,
+  onSetIssTrailEnabled,
+  onSetIssTrailColor,
+  onSetIssTrailThickness,
+  onSetIssShowFutureArc,
+  onClearIssTrail,
+  onSetSubseaCableOptions,
+  onFocusSubseaCable,
+  onInspectBottomCables,
+  onToggleRuler,
+  onTraceCableOnRuler,
   onLaunchYachtRecord,
   onLaunchFlightRecord,
   onSelectPlace,
@@ -145,7 +215,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   gpsBusy = false,
 }) => {
   const [activeTab, setActiveTab] = useState<
-    'explore' | 'presets' | 'records' | 'disasters' | 'history' | 'eclipses' | 'lunar'
+    'explore' | 'presets' | 'iss' | 'cables' | 'records' | 'disasters' | 'history' | 'eclipses' | 'lunar'
   >('explore');
   const [presetTab, setPresetTab] = useState<'scenic' | 'antarctica' | 'phenomena' | 'eclipse'>('scenic');
   const [recordFilter, setRecordFilter] = useState<'all' | WorldRecordCategory>('all');
@@ -157,10 +227,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
     (e.currentTarget as HTMLElement).blur();
   };
 
-  const { swipeProps, swipeStyle } = useSwipeAway({
-    direction: 'left',
-    onDismiss: onToggleOpen,
-    threshold: 56,
+  const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel({
     disabled: !open,
   });
 
@@ -183,33 +250,21 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   if (!open) {
     return (
       <div
-        className="fixed top-[140px] left-0 z-20 hidden md:flex flex-col items-start gap-1.5 pointer-events-auto"
+        className="fixed top-[88px] left-0 z-20 flex flex-col items-start gap-1.5 pointer-events-auto"
         onPointerDown={(e) => e.stopPropagation()}
       >
         <button
           type="button"
-          title="Open Controls Menu (H)"
+          title="Open Left Controls Menu (H)"
           onClick={(e) => {
             onToggleOpen();
             blurOnDone(e);
           }}
-          className="inline-flex items-center gap-1.5 pl-2 pr-2.5 py-2 bg-[#0a1120]/80 text-slate-100 border border-l-0 border-amber-400/40 rounded-r-xl text-xs font-semibold hover:border-amber-300 shadow-xl cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 pl-2 pr-2.5 py-1.5 bg-[#0a101d]/88 backdrop-blur-md text-slate-100 border border-l-0 border-amber-400/40 rounded-r-xl text-[11px] font-semibold hover:border-amber-300 shadow-xl cursor-pointer whitespace-nowrap"
         >
           <SlidersHorizontal className="w-3.5 h-3.5 text-amber-300" />
-          <span>Controls</span>
+          <span className="hidden sm:inline">Controls</span>
           <ChevronRight className="w-3.5 h-3.5 text-amber-300" />
-        </button>
-        <button
-          type="button"
-          title="Impressum, Data Sources & Credentials"
-          onClick={(e) => {
-            onOpenImpressum();
-            blurOnDone(e);
-          }}
-          className="inline-flex items-center gap-1.5 pl-2 pr-2.5 py-1.5 bg-[#0a1120]/78 text-slate-200 border border-l-0 border-slate-400/25 rounded-r-xl text-[11px] font-medium hover:border-sky-400/60 shadow-lg cursor-pointer whitespace-nowrap"
-        >
-          <Info className="w-3.5 h-3.5 text-sky-300" />
-          <span>Impressum</span>
         </button>
       </div>
     );
@@ -239,23 +294,25 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
 
   return (
     <aside
-      style={swipeStyle}
-      {...swipeProps}
-      className="fixed top-3 left-2 sm:left-3 z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-195px)] md:max-h-[calc(100vh-148px)] flex flex-col bg-[#0a1120]/80 backdrop-blur-sm border border-slate-400/20 rounded-xl shadow-2xl pointer-events-auto touch-pan-y"
-      onPointerDown={(e) => {
-        e.stopPropagation();
-        swipeProps.onPointerDown(e);
-      }}
+      ref={setPanelRef}
+      style={dragStyle}
+      className={`fixed top-[88px] left-2 sm:left-3 z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-100px)] flex flex-col bg-[#0a101d]/86 backdrop-blur-md border border-slate-400/20 rounded-xl shadow-2xl pointer-events-auto ${
+        isDragging ? 'ring-1 ring-amber-400/70' : ''
+      }`}
+      onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Header */}
+      {/* Draggable Header */}
       <div
-        data-swipe-handle
-        className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-400/15 shrink-0 cursor-grab active:cursor-grabbing"
+        {...dragHandleProps}
+        className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-400/15 shrink-0 cursor-grab active:cursor-grabbing select-none"
       >
-        <div className="min-w-0">
-          <h1 className="text-sm font-bold text-slate-100 truncate">Earth Disk Observatory</h1>
-          <div className="text-[11px] text-slate-400 truncate">
-            North pole center · Right-click map for tools
+        <div className="min-w-0 flex items-center gap-2">
+          <Move className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <div className="min-w-0">
+            <h1 className="text-sm font-bold text-slate-100 truncate">Earth Disk Controls</h1>
+            <div className="text-[10.5px] text-slate-400 truncate">
+              Drag header to move · Right-click map
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -272,7 +329,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
           </button>
           <button
             type="button"
-            title="Close Controls Menu (H)"
+            title="Collapse Controls to left edge (H)"
             aria-label="Close Controls Menu"
             onClick={(e) => {
               onToggleOpen();
@@ -285,8 +342,8 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
         </div>
       </div>
 
-      {/* Primary Menu Tabs: Row 1 Explore | Presets | Records | Quakes · Row 2 History | Eclipses | Lunar */}
-      <div className="grid grid-cols-4 gap-1 p-1.5 border-b border-slate-400/15 bg-slate-900/50 shrink-0">
+      {/* Primary Menu Tabs: 3×3 clean grid */}
+      <div className="grid grid-cols-3 gap-1 p-1.5 border-b border-slate-400/15 bg-slate-900/50 shrink-0">
         <button
           type="button"
           onClick={(e) => {
@@ -316,6 +373,42 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
         >
           <Sparkles className="w-3 h-3 shrink-0" />
           Presets
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            setActiveTab('iss');
+            if (!snap.layers.issOrbit) {
+              onSetLayer('issOrbit', true);
+            }
+            blurOnDone(e);
+          }}
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'iss'
+              ? 'bg-cyan-500 text-slate-950 border border-cyan-300'
+              : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
+          }`}
+        >
+          <Orbit className="w-3 h-3 shrink-0" />
+          ISS
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            setActiveTab('cables');
+            if (!snap.layers.subseaCables) {
+              onSetLayer('subseaCables', true);
+            }
+            blurOnDone(e);
+          }}
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'cables'
+              ? 'bg-sky-600/90 text-white border border-sky-300'
+              : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
+          }`}
+        >
+          <Cable className="w-3 h-3 shrink-0" />
+          Cables
         </button>
         <button
           type="button"
@@ -386,19 +479,499 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             setActiveTab('lunar');
             blurOnDone(e);
           }}
-          className={`col-span-2 inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'lunar'
               ? 'bg-indigo-500 text-white border border-indigo-300'
               : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
           }`}
         >
           <Moon className="w-3 h-3 shrink-0" />
-          Lunar Cycle
+          Lunar
         </button>
       </div>
 
       {/* Tab Body */}
-      {activeTab === 'presets' ? (
+      {activeTab === 'iss' ? (
+        <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-3 text-xs">
+          {/* ISS Header + Layer Toggle */}
+          <div className="p-2.5 rounded-lg bg-slate-900/85 border border-cyan-400/40 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold text-cyan-300 uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <Orbit className="w-3.5 h-3.5" />
+                  ISS Orbital Ride &amp; Cupola
+                </div>
+                <div className="text-[10.5px] text-slate-300 mt-0.5 leading-snug">
+                  Look out the circular ISS Cupola window and draw persistent ground-track lines across Disk or 3D Globe.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onSetLayer('issOrbit', !snap.layers.issOrbit);
+                  blurOnDone(e);
+                }}
+                className={`px-2 py-1 rounded border text-[10.5px] font-semibold shrink-0 cursor-pointer ${
+                  snap.layers.issOrbit
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                    : 'bg-slate-800 text-cyan-200 border-cyan-400/50'
+                }`}
+              >
+                {snap.layers.issOrbit ? '✓ Active' : 'Enable'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleIssCupola();
+                  blurOnDone(e);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
+                  snap.iss.cockpitView
+                    ? 'bg-cyan-400 text-slate-950 border-cyan-200'
+                    : 'bg-cyan-500/20 text-cyan-100 border-cyan-400/55 hover:bg-cyan-500/35'
+                }`}
+              >
+                <Video className="w-3.5 h-3.5" />
+                {snap.iss.cockpitView ? 'Exit Cupola' : 'Enter Cupola'}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleGlobe();
+                  blurOnDone(e);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                  snap.globeMode
+                    ? 'bg-sky-600/85 border-sky-400 text-white'
+                    : 'bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-sky-400'
+                }`}
+              >
+                <Globe2 className="w-3.5 h-3.5" />
+                {snap.globeMode ? '3D Glober' : 'Flat Disk'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                onToggleIssHud();
+                blurOnDone(e);
+              }}
+              className={`w-full py-1 px-2 rounded border text-[10.5px] font-medium cursor-pointer ${
+                issHudOpen
+                  ? 'bg-slate-800 text-cyan-200 border-cyan-400/60'
+                  : 'bg-slate-800/70 text-slate-300 border-slate-600/50 hover:border-cyan-400/60'
+              }`}
+            >
+              {issHudOpen ? 'Floating ISS Deck Open (Click to Hide)' : 'Pop Out Floating ISS Deck'}
+            </button>
+          </div>
+
+          {/* Timelapse Speed Slider */}
+          <div className="p-2.5 rounded-lg bg-slate-800/70 border border-slate-600/40 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-200">
+                <Gauge className="w-3.5 h-3.5 text-cyan-300" />
+                Orbit Timelapse Speed
+              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono-tabular text-[11px] font-semibold text-cyan-300">
+                  {snap.iss.speedMult.toLocaleString('en-US')}×
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    onSetIssPlaying(!snap.iss.playing);
+                    blurOnDone(e);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-semibold cursor-pointer ${
+                    snap.iss.playing
+                      ? 'bg-amber-500/90 border-amber-300 text-slate-950'
+                      : 'bg-emerald-600 border-emerald-400 text-white'
+                  }`}
+                >
+                  {snap.iss.playing ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  {snap.iss.playing ? 'Pause' : 'Play'}
+                </button>
+              </div>
+            </div>
+            <input
+              type="range"
+              aria-label="ISS Drawer Timelapse Speed"
+              min={0}
+              max={1}
+              step={0.01}
+              value={issSpeedToNorm(snap.iss.speedMult)}
+              onChange={(e) => onSetIssSpeed(normToIssSpeed(Number(e.target.value)))}
+              onPointerUp={blurOnDone}
+              className="w-full h-1.5 accent-cyan-400 cursor-pointer"
+            />
+            <div className="grid grid-cols-5 gap-1">
+              {([1, 30, 180, 600, 1800] as const).map((sp) => (
+                <button
+                  key={sp}
+                  type="button"
+                  onClick={(e) => {
+                    onSetIssSpeed(sp);
+                    blurOnDone(e);
+                  }}
+                  className={`py-0.5 rounded border text-[10px] font-mono-tabular cursor-pointer ${
+                    Math.abs(snap.iss.speedMult - sp) <= Math.max(2, sp * 0.1)
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-300 font-semibold'
+                      : 'bg-slate-900/75 border-slate-600/50 text-slate-300 hover:border-cyan-400'
+                  }`}
+                >
+                  {sp === 1 ? 'Real 1×' : `${sp}×`}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Orbit Ground-Track Trail Controls */}
+          <div className="p-2.5 rounded-lg bg-slate-800/70 border border-slate-600/40 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-200">
+                Ground-Track Trail Lines
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    onSetIssTrailEnabled(!snap.iss.trailEnabled);
+                    blurOnDone(e);
+                  }}
+                  className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold cursor-pointer ${
+                    snap.iss.trailEnabled
+                      ? 'bg-emerald-600/85 border-emerald-400 text-white'
+                      : 'bg-slate-900/80 border-slate-600/60 text-slate-400'
+                  }`}
+                >
+                  {snap.iss.trailEnabled ? 'Trail On' : 'Trail Off'}
+                </button>
+                <button
+                  type="button"
+                  title="Clear accumulated ISS ground track"
+                  onClick={(e) => {
+                    onClearIssTrail();
+                    blurOnDone(e);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-500/50 bg-rose-950/50 hover:bg-rose-900/60 text-rose-200 text-[10.5px] cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex justify-between text-[10.5px] text-slate-300 mb-1">
+                <span>Trail Color</span>
+                <span className="font-mono-tabular text-slate-400">{snap.iss.trailColor}</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {ISS_TRAIL_COLORS.map((c) => {
+                  const selected = snap.iss.trailColor.toLowerCase() === c.hex.toLowerCase();
+                  return (
+                    <button
+                      key={c.hex}
+                      type="button"
+                      title={c.label}
+                      onClick={(e) => {
+                        onSetIssTrailColor(c.hex);
+                        blurOnDone(e);
+                      }}
+                      style={{ backgroundColor: c.hex }}
+                      className={`h-5 flex-1 rounded border cursor-pointer ${
+                        selected
+                          ? 'border-white ring-1 ring-white scale-105'
+                          : 'border-slate-700 opacity-85 hover:opacity-100'
+                      }`}
+                    />
+                  );
+                })}
+                <input
+                  type="color"
+                  aria-label="ISS custom trail color"
+                  value={snap.iss.trailColor}
+                  onChange={(e) => onSetIssTrailColor(e.target.value)}
+                  className="w-7 h-5 rounded border border-slate-600 bg-transparent cursor-pointer p-0 shrink-0"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex justify-between text-[10.5px] text-slate-300 mb-0.5">
+                <span>Line Thickness</span>
+                <span className="font-mono-tabular text-cyan-300">
+                  {snap.iss.trailThickness.toFixed(1)} px
+                </span>
+              </div>
+              <input
+                type="range"
+                aria-label="ISS Drawer Trail Thickness"
+                min={1}
+                max={7}
+                step={0.2}
+                value={snap.iss.trailThickness}
+                onChange={(e) => onSetIssTrailThickness(Number(e.target.value))}
+                onPointerUp={blurOnDone}
+                className="w-full h-1.5 accent-cyan-400 cursor-pointer"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none pt-0.5">
+              <input
+                type="checkbox"
+                checked={snap.iss.showFutureArc}
+                onChange={(e) => onSetIssShowFutureArc(e.target.checked)}
+                className="accent-cyan-400 rounded cursor-pointer"
+              />
+              <span>Show predicted next-orbit dashed arc</span>
+            </label>
+          </div>
+
+          {/* Live ISS Orbital Telemetry */}
+          <div className="p-2.5 rounded-lg bg-slate-900/75 border border-slate-700/60 grid grid-cols-2 gap-1.5 font-mono-tabular text-[10.5px] text-slate-300">
+            <div>
+              <div className="text-[9.5px] text-slate-400 font-sans">Sub-satellite Point</div>
+              <div className="text-slate-100 font-semibold">
+                {Math.abs(snap.iss.curLat).toFixed(1)}°{snap.iss.curLat >= 0 ? 'N' : 'S'},{' '}
+                {Math.abs(snap.iss.curLon).toFixed(1)}°{snap.iss.curLon >= 0 ? 'E' : 'W'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[9.5px] text-slate-400 font-sans">Altitude &amp; Velocity</div>
+              <div className="text-cyan-300 font-semibold">
+                {snap.iss.altKm} km · {snap.iss.speedKmh.toLocaleString('en-US')} km/h
+              </div>
+            </div>
+            <div>
+              <div className="text-[9.5px] text-slate-400 font-sans">Accumulated Track</div>
+              <div className="text-slate-100">
+                Orbit #{snap.iss.orbitCount} · {snap.iss.trailPoints.toLocaleString('en-US')} pts
+              </div>
+            </div>
+            <div>
+              <div className="text-[9.5px] text-slate-400 font-sans">Illumination</div>
+              <div className={snap.iss.isDaylit ? 'text-amber-300 font-semibold' : 'text-indigo-300 font-semibold'}>
+                {snap.iss.isDaylit ? 'Daylit Side' : 'Orbital Eclipse'}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : activeTab === 'cables' ? (
+        <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-3 text-xs">
+          {/* Subsea Cables Header + Master On/Off */}
+          <div className="p-2.5 rounded-lg bg-slate-900/85 border border-sky-400/40 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold text-sky-300 uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <Cable className="w-3.5 h-3.5" />
+                  Underwater Telecom Cables
+                </div>
+                <div className="text-[10.5px] text-slate-300 mt-0.5 leading-snug">
+                  Simple black fiber-optic cables ({SUBSEA_CABLES.length} routes) laid on the bottom sea-depths relief.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onSetSubseaCableOptions({ enabled: !snap.cables.enabled });
+                  blurOnDone(e);
+                }}
+                className={`px-2.5 py-1 rounded border text-[10.5px] font-semibold shrink-0 cursor-pointer ${
+                  snap.cables.enabled
+                    ? 'bg-sky-500 text-slate-950 border-sky-300'
+                    : 'bg-slate-800 text-sky-200 border-sky-400/50 hover:border-sky-300'
+                }`}
+              >
+                {snap.cables.enabled ? '✓ Layer On' : 'Turn On'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  onInspectBottomCables();
+                  blurOnDone(e);
+                }}
+                className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded border text-[10.5px] font-semibold cursor-pointer ${
+                  snap.layers.subseaCables && snap.flipped
+                    ? 'bg-purple-600/80 border-purple-300 text-white'
+                    : 'border-purple-400/50 bg-purple-600/20 hover:bg-purple-600/35 text-purple-100'
+                }`}
+              >
+                <RefreshCw className="w-3 h-3" />
+                Bottom Sea Relief
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleRuler();
+                  blurOnDone(e);
+                }}
+                className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded border text-[10.5px] font-semibold cursor-pointer ${
+                  snap.ruler.active
+                    ? 'bg-teal-500 text-slate-950 border-teal-300'
+                    : 'bg-slate-800/80 border-teal-500/45 text-teal-200 hover:border-teal-400'
+                }`}
+              >
+                <Ruler className="w-3 h-3" />
+                {snap.ruler.active ? 'Ruler Placing…' : 'Measure Distance'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  onSetSubseaCableOptions({
+                    enabled: true,
+                    seabedMode: !snap.cables.seabedMode,
+                  });
+                  blurOnDone(e);
+                }}
+                className={`py-1 px-2 rounded border text-[10.5px] font-medium cursor-pointer ${
+                  snap.cables.seabedMode
+                    ? 'bg-indigo-600/80 border-indigo-400 text-white'
+                    : 'bg-slate-800/80 border-slate-600/50 text-slate-200 hover:border-sky-400'
+                }`}
+              >
+                {snap.cables.seabedMode ? '✓ Seabed Relief' : 'Ocean Surface'}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  if (!snap.globeMode) onToggleFlip();
+                  else onToggleGlobe();
+                  blurOnDone(e);
+                }}
+                className="py-1 px-2 rounded border border-slate-600/50 bg-slate-800/80 hover:border-purple-400 text-slate-200 text-[10.5px] cursor-pointer"
+              >
+                {snap.globeMode ? 'Switch to Disk' : snap.flipped ? 'Flip Top Side' : 'Flip Bottom Side'}
+              </button>
+            </div>
+
+            {snap.cables.selectedCableId && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  onTraceCableOnRuler(snap.cables.selectedCableId ?? undefined);
+                  blurOnDone(e);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded border border-teal-400/55 bg-teal-500/20 hover:bg-teal-500/35 text-teal-100 text-[10.5px] font-semibold cursor-pointer"
+              >
+                <Ruler className="w-3 h-3" />
+                Measure Selected Cable on Seabed Relief
+              </button>
+            )}
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="flex items-center gap-2 px-2 py-1 rounded bg-slate-800/75 border border-slate-700/50 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={snap.cables.showStations}
+                  onChange={(e) =>
+                    onSetSubseaCableOptions({ enabled: true, showStations: e.target.checked })
+                  }
+                  className="accent-sky-400 rounded cursor-pointer"
+                />
+                <span className="text-[10.5px] text-slate-200">Landing Dots</span>
+              </label>
+              <label className="flex items-center gap-2 px-2 py-1 rounded bg-slate-800/75 border border-slate-700/50 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={snap.cables.showPulses}
+                  onChange={(e) =>
+                    onSetSubseaCableOptions({ enabled: true, showPulses: e.target.checked })
+                  }
+                  className="accent-sky-400 rounded cursor-pointer"
+                />
+                <span className="text-[10.5px] text-slate-200">Data Pulses</span>
+              </label>
+            </div>
+          </div>
+
+          {/* Ocean Corridor Region Toggles */}
+          <div className="p-2.5 rounded-lg bg-slate-800/65 border border-slate-600/40 space-y-1.5">
+            <div className="text-[10.5px] font-semibold text-slate-300 uppercase tracking-wider">
+              Submarine Corridors ({snap.cables.activeCount} routes visible)
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  ['showTransatlantic', 'Trans-Atlantic'],
+                  ['showTranspacific', 'Trans-Pacific'],
+                  ['showEurasiaAfrica', 'Eurasia–Africa'],
+                  ['showAmericasPolar', 'Americas & Polar'],
+                ] as const
+              ).map(([field, label]) => {
+                const active = snap.cables[field];
+                return (
+                  <button
+                    key={field}
+                    type="button"
+                    onClick={(e) => {
+                      onSetSubseaCableOptions({ enabled: true, [field]: !active });
+                      blurOnDone(e);
+                    }}
+                    className={`flex items-center gap-1.5 px-2 py-1 rounded border text-[10.5px] font-medium cursor-pointer ${
+                      active
+                        ? 'bg-slate-900/90 border-sky-400/70 text-slate-100'
+                        : 'bg-slate-900/40 border-slate-700/50 text-slate-400'
+                    }`}
+                  >
+                    <span className="w-3 h-0.5 bg-black ring-1 ring-slate-400/60 shrink-0" />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Clickable Submarine Cables Directory */}
+          <div className="space-y-1.5 max-h-[340px] overflow-y-auto drawer-scroll pr-0.5">
+            {SUBSEA_CABLES.map((cable) => {
+              const isSel = snap.cables.selectedCableId === cable.id;
+              return (
+                <button
+                  key={cable.id}
+                  type="button"
+                  onClick={(e) => {
+                    onFocusSubseaCable(cable.id);
+                    blurOnDone(e);
+                  }}
+                  className={`w-full text-left p-2 rounded-lg border transition-colors cursor-pointer ${
+                    isSel
+                      ? 'bg-sky-500/20 border-sky-400 text-white'
+                      : 'bg-slate-800/65 border-slate-600/40 text-slate-200 hover:border-sky-400/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[11px] min-w-0">
+                      <span className="w-3.5 h-0.5 bg-black ring-1 ring-slate-400/70 shrink-0" />
+                      <span className="truncate">{cable.name}</span>
+                    </span>
+                    <span className="font-mono-tabular text-[10px] text-sky-300 shrink-0">
+                      {cable.lengthKm.toLocaleString('en-US')} km
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 mt-0.5">
+                    <span className="truncate">{cable.hubs.join(' ↔ ')}</span>
+                    <span className="font-mono-tabular text-amber-300 shrink-0 ml-2">
+                      {cable.capacityTbps} Tbps · {cable.year}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : activeTab === 'presets' ? (
         <div className="overflow-y-auto drawer-scroll px-3.5 py-3 space-y-3 text-xs">
           <div className="p-2 rounded-lg bg-slate-900/80 border border-emerald-400/35 space-y-1">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
@@ -1330,6 +1903,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
               {(
                 [
                   ['terrain', 'Terrain'],
+                  ['seasons', 'Seasons (Snow/Melt)'],
                   ['weather', 'Weather & Clouds'],
                   ['lidarXray', 'LiDAR X-Ray'],
                   ['bathymetry', 'Sea Depths'],
@@ -1350,13 +1924,15 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                     snap.mode === m
                       ? m === 'magneticOnly'
                         ? 'bg-sky-600/85 text-white border-sky-400'
-                        : m === 'weather'
-                          ? 'bg-cyan-600/90 text-white border-cyan-400'
-                          : m === 'lidarXray'
-                            ? 'bg-teal-600/90 text-white border-teal-400'
-                            : m === 'bathymetry'
-                              ? 'bg-indigo-600/90 text-white border-indigo-400'
-                              : 'bg-emerald-600/85 text-white border-emerald-400'
+                        : m === 'seasons'
+                          ? 'bg-sky-500/90 text-slate-950 font-semibold border-sky-300'
+                          : m === 'weather'
+                            ? 'bg-cyan-600/90 text-white border-cyan-400'
+                            : m === 'lidarXray'
+                              ? 'bg-teal-600/90 text-white border-teal-400'
+                              : m === 'bathymetry'
+                                ? 'bg-indigo-600/90 text-white border-indigo-400'
+                                : 'bg-emerald-600/85 text-white border-emerald-400'
                       : 'bg-slate-800/70 text-slate-200 border-slate-600/40 hover:border-slate-400'
                   }`}
                 >
@@ -1527,20 +2103,18 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
               ))}
               <button
                 type="button"
-                disabled={snap.globeMode}
                 onClick={(e) => {
                   onToggleEyeView();
                   blurOnDone(e);
                 }}
-                className={`py-1 rounded-md border font-medium whitespace-nowrap ${
-                  snap.globeMode
-                    ? 'bg-slate-900/40 text-slate-600 border-slate-800 cursor-not-allowed'
-                    : snap.eyeView
-                      ? 'bg-emerald-600 text-white border-emerald-400 cursor-pointer'
-                      : 'bg-slate-800/70 text-slate-200 border-slate-600/40 hover:border-emerald-400/60 cursor-pointer'
+                className={`inline-flex items-center justify-center gap-1 py-1 rounded-md border font-semibold whitespace-nowrap cursor-pointer ${
+                  snap.eyeView
+                    ? 'bg-emerald-600 text-white border-emerald-400'
+                    : 'bg-amber-500/15 text-amber-200 border-amber-400/45 hover:border-amber-300'
                 }`}
               >
-                {snap.eyeView ? 'Orbit' : 'Eye View'}
+                <LighthouseIcon className="w-3 h-3 shrink-0" />
+                {snap.eyeView ? 'Lighthouse On' : 'Lighthouse'}
               </button>
             </div>
             <div className="grid grid-cols-2 gap-1.5">
@@ -2005,6 +2579,8 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
                   ['historyMap', 'History map layer'],
                   ['seaDots', 'Sea depth dots'],
                   ['seaLines', 'Sea depth lines'],
+                  ['issOrbit', 'ISS orbit & trail'],
+                  ['subseaCables', 'Subsea cables'],
                   ['flightRoutes', 'Flight routes'],
                   ['weatherClouds', 'Live weather & clouds'],
                   ['disasters', 'Quakes & Volcanoes'],

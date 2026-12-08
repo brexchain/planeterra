@@ -6,8 +6,10 @@ import {
   ArrowUp,
   Compass,
   MapPin,
+  Move,
   X,
 } from 'lucide-react';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
 import { WasdTarget } from '../types/earth';
 
 interface MobileThumbPadProps {
@@ -32,6 +34,9 @@ export const MobileThumbPad: React.FC<MobileThumbPadProps> = ({
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [fastShift, setFastShift] = useState(false);
   const downTimeRef = useRef<number>(0);
+  const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel({
+    disabled: !open,
+  });
 
   useEffect(() => {
     if (!open) {
@@ -70,13 +75,21 @@ export const MobileThumbPad: React.FC<MobileThumbPadProps> = ({
 
   return (
     <div
-      aria-label="Mobile Lighthouse and Map Thumb Pad"
+      ref={setPanelRef}
+      style={dragStyle}
+      aria-label="Touch Lighthouse and Map Thumb Pad"
       onPointerDown={(e) => e.stopPropagation()}
-      className="md:hidden fixed bottom-[76px] right-2.5 z-30 w-[198px] bg-[#0a1120]/90 backdrop-blur-md border border-sky-400/35 rounded-2xl p-2.5 shadow-2xl pointer-events-auto text-xs text-slate-100 space-y-2"
+      className={`fixed bottom-4 right-3 z-30 w-[204px] bg-[#0a101d]/92 backdrop-blur-md border border-sky-400/35 rounded-2xl p-2.5 shadow-2xl pointer-events-auto text-xs text-slate-100 space-y-2 ${
+        isDragging ? 'ring-1 ring-amber-400/75' : ''
+      }`}
     >
-      {/* Header + Close */}
-      <div className="flex items-center justify-between gap-1">
+      {/* Draggable Header + Close */}
+      <div
+        {...dragHandleProps}
+        className="flex items-center justify-between gap-1 cursor-grab active:cursor-grabbing select-none"
+      >
         <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-200">
+          <Move className="w-3 h-3 text-slate-400" />
           {wasdTarget === 'lighthouse' ? (
             <MapPin className="w-3.5 h-3.5 text-amber-300" />
           ) : (
