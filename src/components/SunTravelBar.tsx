@@ -113,10 +113,11 @@ export const SunTravelBar: React.FC<SunTravelBarProps> = ({
           blurOnDone(e);
         }}
         onPointerDown={(e) => e.stopPropagation()}
-        className="fixed top-[168px] right-0 z-20 inline-flex items-center gap-1 pl-2 pr-2 py-1.5 bg-[#0a101d]/88 backdrop-blur-md border border-r-0 border-amber-400/45 rounded-l-xl text-[11px] font-semibold text-amber-200 hover:border-amber-300 shadow-xl pointer-events-auto cursor-pointer"
+        className="fixed top-[248px] sm:top-[174px] right-0 z-20 inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 pl-3.5 pr-3 py-2.5 sm:pl-2 sm:pr-2 sm:py-1.5 bg-[#0a101d]/92 backdrop-blur-md border border-r-0 border-amber-400/50 rounded-l-xl text-xs sm:text-[11px] font-semibold text-amber-200 hover:border-amber-300 shadow-xl pointer-events-auto cursor-pointer"
       >
-        <ChevronLeft className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-        <Sun className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+        <ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-300 shrink-0" />
+        <Sun className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-300 shrink-0" />
+        <span className="sm:hidden">Sun</span>
         <span className="hidden sm:inline">Sun Travel</span>
       </button>
     );
@@ -137,7 +138,7 @@ export const SunTravelBar: React.FC<SunTravelBarProps> = ({
       ref={setPanelRef}
       aria-label="Sun Travel & Celestial Timeline Side Panel"
       style={dragStyle}
-      className={`fixed top-[88px] z-20 w-[min(336px,calc(100vw-16px))] max-h-[calc(100vh-100px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-amber-400/35 rounded-xl shadow-2xl pointer-events-auto text-xs text-slate-200 transition-[right] duration-150 ${
+      className={`fixed top-[124px] sm:top-[88px] z-20 w-[min(336px,calc(100vw-16px))] max-h-[calc(100vh-136px)] sm:max-h-[calc(100vh-100px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-amber-400/35 rounded-xl shadow-2xl pointer-events-auto text-xs text-slate-200 transition-[right] duration-150 ${
         rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 sm:right-3'
       } ${isDragging ? 'ring-1 ring-amber-400/80' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}

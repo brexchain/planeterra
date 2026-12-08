@@ -50,6 +50,7 @@ import {
   TerrainMode,
   WasdTarget,
 } from '../types/earth';
+import { BottomNavTab } from './IosBottomDock';
 import { LighthouseIcon } from './LighthouseIcon';
 import { CelestialMotionKind } from './SunTravelBar';
 
@@ -58,13 +59,12 @@ interface ContextMenuProps {
   snap: EngineSnapshot;
   drawerOpen: boolean;
   mainBarVisible: boolean;
-  rightDockOpen: boolean;
-  sunBarVisible: boolean;
+  bottomNavVisible: boolean;
+  activeBottomTab: BottomNavTab | null;
   flightHudOpen: boolean;
   yachtHudOpen: boolean;
   weatherPanelOpen: boolean;
   issHudOpen: boolean;
-  mobilePadOpen: boolean;
   onClose: () => void;
   onMoveLighthouse: (u: number, v: number) => void;
   onStartRuler: (lat: number, lon: number, alt: number) => void;
@@ -106,9 +106,9 @@ interface ContextMenuProps {
   onToggleFlip: () => void;
   onToggleGlobe: () => void;
   onToggleMainBar: () => void;
-  onToggleRightDock: () => void;
+  onToggleBottomNav: () => void;
+  onSelectBottomTab: (tab: BottomNavTab | null) => void;
   onToggleDrawer: () => void;
-  onToggleSunBar: () => void;
   onToggleFlightHud: () => void;
   onToggleCockpitView: () => void;
   onToggleYachtHud: () => void;
@@ -116,7 +116,6 @@ interface ContextMenuProps {
   onToggleWeatherPanel: () => void;
   onToggleIssHud: () => void;
   onToggleIssCupola: () => void;
-  onToggleMobilePad: () => void;
   onOpenImpressum: () => void;
   onFocusRingOfFire: () => void;
   onInspectBottomCables: () => void;
@@ -222,7 +221,7 @@ const FLYOUT_TITLES: Record<FlyoutKey, string> = {
   sun: 'Sun Travel & Celestial Optics',
   magnetism: 'Magnetism, Aurora & CERN',
   surface: 'Wireframe, Surface & Maps',
-  panels: 'Side Panes & HUD Windows',
+  panels: 'Bottom Navbar & Windows',
 };
 
 export const ContextMenu: React.FC<ContextMenuProps> = ({
@@ -230,13 +229,12 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   snap,
   drawerOpen,
   mainBarVisible,
-  rightDockOpen,
-  sunBarVisible,
+  bottomNavVisible,
+  activeBottomTab,
   flightHudOpen,
   yachtHudOpen,
   weatherPanelOpen,
   issHudOpen,
-  mobilePadOpen,
   onClose,
   onMoveLighthouse,
   onStartRuler,
@@ -278,9 +276,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onToggleFlip,
   onToggleGlobe,
   onToggleMainBar,
-  onToggleRightDock,
+  onToggleBottomNav,
+  onSelectBottomTab,
   onToggleDrawer,
-  onToggleSunBar,
   onToggleFlightHud,
   onToggleCockpitView,
   onToggleYachtHud,
@@ -288,7 +286,6 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onToggleWeatherPanel,
   onToggleIssHud,
   onToggleIssCupola,
-  onToggleMobilePad,
   onOpenImpressum,
   onFocusRingOfFire,
   onInspectBottomCables,
@@ -1171,63 +1168,85 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                 : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
             }`}
           >
-            Top Bar
+            Top Info Bar
           </button>
           <button
             type="button"
-            onClick={onToggleRightDock}
+            onClick={onToggleBottomNav}
             className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
-              rightDockOpen
+              bottomNavVisible
                 ? 'bg-emerald-600/80 text-white border-emerald-400 font-semibold'
                 : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
             }`}
           >
-            Workspace Dock
+            Bottom Navbar
           </button>
           <button
             type="button"
-            onClick={() => onSetLayer('navRig', !snap.layers.navRig)}
+            onClick={() => onSelectBottomTab(activeBottomTab === 'views' ? null : 'views')}
             className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
-              snap.layers.navRig
-                ? 'bg-indigo-600/80 text-white border-indigo-400 font-semibold'
+              activeBottomTab === 'views'
+                ? 'bg-amber-600/80 text-white border-amber-400 font-semibold'
                 : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
             }`}
           >
-            Left Navigator
+            Views Tray
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectBottomTab(activeBottomTab === 'inspect' ? null : 'inspect')}
+            className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              activeBottomTab === 'inspect'
+                ? 'bg-emerald-600/80 text-white border-emerald-400 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            Inspect Tray
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectBottomTab(activeBottomTab === 'layers' ? null : 'layers')}
+            className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              activeBottomTab === 'layers'
+                ? 'bg-cyan-600/80 text-white border-cyan-400 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            Layers Tray
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectBottomTab(activeBottomTab === 'sky' ? null : 'sky')}
+            className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              activeBottomTab === 'sky'
+                ? 'bg-amber-600/80 text-white border-amber-400 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            Sky &amp; Sun Tray
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectBottomTab(activeBottomTab === 'move' ? null : 'move')}
+            className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              activeBottomTab === 'move'
+                ? 'bg-sky-500 text-slate-950 border-sky-300 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            <Gamepad2 className="w-3 h-3" />
+            Move Pad Tray
           </button>
           <button
             type="button"
             onClick={onToggleDrawer}
             className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
               drawerOpen
-                ? 'bg-emerald-600/80 text-white border-emerald-400 font-semibold'
+                ? 'bg-indigo-600/80 text-white border-indigo-400 font-semibold'
                 : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
             }`}
           >
-            Left Controls
-          </button>
-          <button
-            type="button"
-            onClick={onToggleSunBar}
-            className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
-              sunBarVisible
-                ? 'bg-amber-600/80 text-white border-amber-400 font-semibold'
-                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
-            }`}
-          >
-            Sun Travel Card
-          </button>
-          <button
-            type="button"
-            onClick={onToggleMobilePad}
-            className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
-              mobilePadOpen
-                ? 'bg-amber-500 text-slate-950 border-amber-300 font-semibold'
-                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
-            }`}
-          >
-            <Gamepad2 className="w-3 h-3" />
-            Touch D-Pad
+            Places Catalog
           </button>
         </div>
 

@@ -170,6 +170,17 @@ vec3 seaCol(float h) {
   return mix(c, vec3(0.45, 0.00, 0.55), smoothstep(8500.0, 11000.0, d));
 }
 
+// Bottom-side sea topography shading: shallower shelves light azure -> deeper trenches deep dark blue
+vec3 undersideSeaCol(float h) {
+  float d = max(-h, 0.0);
+  vec3 c = vec3(0.42, 0.84, 0.98);
+  c = mix(c, vec3(0.18, 0.62, 0.94), smoothstep(0.0, 500.0, d));
+  c = mix(c, vec3(0.08, 0.36, 0.78), smoothstep(500.0, 2600.0, d));
+  c = mix(c, vec3(0.035, 0.17, 0.50), smoothstep(2600.0, 5400.0, d));
+  c = mix(c, vec3(0.015, 0.075, 0.30), smoothstep(5400.0, 8200.0, d));
+  return mix(c, vec3(0.008, 0.032, 0.17), smoothstep(8200.0, 11000.0, d));
+}
+
 vec3 irPal(float i) {
   if (i < 0.5) return vec3(1.00, 0.88, 0.15);
   if (i < 1.5) return vec3(1.00, 0.55, 0.08);
@@ -242,12 +253,17 @@ void main() {
     return;
   }
 
+  bool undersideFace = (uUnderside > 0.5 || !gl_FrontFacing);
   vec3 col = h <= 0.0
-    ? (flatOceanActive ? vec3(0.11, 0.30, 0.56) : seaCol(h))
-    : mix(landCol(h), antarcticaCol(h), smoothstep(-60.0, -64.0, lat));
+    ? (flatOceanActive
+        ? vec3(0.11, 0.30, 0.56)
+        : (undersideFace ? undersideSeaCol(h) : seaCol(h)))
+    : (undersideFace
+        ? mix(vec3(0.14, 0.20, 0.28), vec3(0.22, 0.28, 0.38), smoothstep(0.0, 4500.0, h))
+        : mix(landCol(h), antarcticaCol(h), smoothstep(-60.0, -64.0, lat)));
 
-  if (flatOceanActive && h <= 0.0) {
-    // Crisp shoreline rim when oceans are flattened so even tiny oceanic islands stand out immediately
+  if ((flatOceanActive || undersideFace) && h <= 0.0) {
+    // Crisp shoreline rim so islands & coastlines read clearly on flat oceans or bottom-side sea topography
     col = mix(col, vec3(0.55, 0.90, 1.00), ln(h, 1.5) * 0.72);
   }
 
@@ -334,7 +350,7 @@ void main() {
     }
   }
 
-  if (uSnow > 0.5 && uMode < 0.5) {
+  if (uSnow > 0.5 && uMode < 0.5 && !undersideFace) {
     float T = tempC(lat, lonD, h);
     float nz = fract(sin(dot(floor(vUv * uN * 0.5), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
     float antarcticMask = smoothstep(-60.0, -64.0, lat);
@@ -363,8 +379,8 @@ void main() {
     float day = smoothstep(-0.12, 0.10, sa);
     float night = 0.2 + 0.22 * uMoonK * smoothstep(0.0, 0.5, ma);
     tint = mix(vec3(0.50, 0.62, 1.00) * night * 1.3, vec3(1.00, 0.97, 0.90), day);
-    if (uUnderside > 0.5 || (uMode > 3.5 && uMode < 4.5)) {
-      tint = max(tint, vec3(0.64));
+    if (undersideFace || (uMode > 3.5 && uMode < 4.5)) {
+      tint = max(tint, vec3(0.72));
     }
     col += vec3(0.22, 0.08, 0.00) * smoothstep(-0.02, 0.10, sa) * (1.0 - smoothstep(0.10, 0.30, sa));
   }
@@ -632,7 +648,7 @@ export class EarthEngine {
   private anaMode = false;
   private anaAcc = 0;
   private wireframeColor = DEFAULT_WIREFRAME_COLOR;
-  private activePresetLabel = 'European Alps · Mont Blanc';
+  private activePresetLabel = 'Mt. Everest · NW Lighthouse';
   private activeEclipseId: string | null = null;
 
   private obs = { u: 0.5, v: 0.5, ground: 0, agl: 0, bonus: 0, alt: 0 };
@@ -680,9 +696,9 @@ export class EarthEngine {
 
   private obsWeather: ObsWeatherInfo = {
     status: 'idle',
-    placeName: 'Mont Blanc',
-    lat: 45.833,
-    lon: 6.865,
+    placeName: 'Mt. Everest',
+    lat: 27.988,
+    lon: 86.925,
     tempC: null,
     humidityPct: null,
     pressureHpa: null,
@@ -871,9 +887,25 @@ export class EarthEngine {
       fragmentShader: `
         precision highp float;
         uniform vec3 uWireColor;
+        uniform float uUnderside;
         varying vec2 vUv;
+        varying float vH;
         void main() {
           if (length((vUv - 0.5) * 2.0) > 1.0) discard;
+          if (uUnderside > 0.5 || !gl_FrontFacing) {
+            if (vH <= 0.0) {
+              float d = -vH;
+              vec3 meshCol = vec3(0.48, 0.88, 1.00);
+              meshCol = mix(meshCol, vec3(0.16, 0.54, 0.94), smoothstep(0.0, 1200.0, d));
+              meshCol = mix(meshCol, vec3(0.05, 0.22, 0.68), smoothstep(1200.0, 4800.0, d));
+              meshCol = mix(meshCol, vec3(0.015, 0.06, 0.32), smoothstep(4800.0, 10500.0, d));
+              float alpha = mix(0.42, 0.78, smoothstep(0.0, 9500.0, d));
+              gl_FragColor = vec4(meshCol, alpha);
+            } else {
+              gl_FragColor = vec4(0.32, 0.44, 0.60, 0.20);
+            }
+            return;
+          }
           gl_FragColor = vec4(uWireColor, 0.24);
         }
       `,
@@ -1482,14 +1514,61 @@ export class EarthEngine {
     });
   }
 
+  private bearingYawAtLon(lonDeg: number, bearingDeg: number): number {
+    const lonRad = lonDeg * RAD_DEG;
+    const bRad = bearingDeg * RAD_DEG;
+    const nx = -Math.sin(lonRad);
+    const nz = -Math.cos(lonRad);
+    const ex = Math.cos(lonRad);
+    const ez = -Math.sin(lonRad);
+    const dirX = nx * Math.cos(bRad) + ex * Math.sin(bRad);
+    const dirZ = nz * Math.cos(bRad) + ez * Math.sin(bRad);
+    return Math.atan2(-dirX, dirZ);
+  }
+
   private async bootstrap() {
     try {
       await this.fetchMerc();
       this.buildTerrain(1024);
       this.loaded = true;
+      this.layers.weatherClouds = false;
+      this.weatherSystem.setVisible(false);
       this.setMode('terrain');
-      this.setObserver(6.865, 45.833, 4808);
       this.setExaggeration(101);
+      // Start at Mt. Everest in Lighthouse mode looking Northwest (315 deg bearing)
+      this.setObserver(86.925, 27.988, 8849, 'Mt. Everest');
+      this.toggleEyeView(true);
+      this.yaw = this.bearingYawAtLon(86.925, 315);
+      this.pitch = -0.07;
+      this.activePresetLabel = 'Mt. Everest · NW Lighthouse';
+
+      // Position initial camera immediately so frame 1 starts directly in Mt. Everest NW Lighthouse view
+      this.disk.updateMatrixWorld();
+      const sEv = ((90 - 27.988) / 180) * DISK_RAD;
+      const surfUp = morphNormal(sEv, 86.925, this.gK, this._v3b).normalize();
+      const refAxis = Math.abs(surfUp.y) > 0.92 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0);
+      const surfRight = new THREE.Vector3().crossVectors(refAxis, surfUp).normalize();
+      const surfNorth = new THREE.Vector3().crossVectors(surfUp, surfRight).normalize();
+      const cosP = Math.cos(this.pitch);
+      const lookFwd = new THREE.Vector3()
+        .addScaledVector(surfNorth, -Math.cos(this.yaw) * cosP)
+        .addScaledVector(surfRight, -Math.sin(this.yaw) * cosP)
+        .addScaledVector(surfUp, Math.sin(this.pitch))
+        .normalize();
+      const baseWorld = this.leuchtturm.group.position.clone().applyMatrix4(this.disk.matrixWorld);
+      const anchorWorld = baseWorld.addScaledVector(surfUp, 1.5);
+      const camWorld = anchorWorld
+        .clone()
+        .addScaledVector(lookFwd, -this.eyeZoom)
+        .addScaledVector(surfUp, this.eyeZoom * 0.14);
+      this.camera.position.copy(camWorld);
+      this.camera.up.copy(surfUp);
+      this.camera.lookAt(
+        camWorld.x + lookFwd.x * 180,
+        camWorld.y + lookFwd.y * 180,
+        camWorld.z + lookFwd.z * 180
+      );
+
       if (!this.isSoftwareGl) {
         this.renderer.compile(this.scene, this.camera);
       }

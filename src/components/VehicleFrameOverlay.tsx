@@ -159,7 +159,7 @@ export const VehicleFrameOverlay: React.FC<VehicleFrameOverlayProps> = ({
         </svg>
 
         {/* Bottom ISS Cupola Telemetry Readout */}
-        <div className="fixed bottom-[64px] md:bottom-4 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-3 px-3.5 py-1 rounded-lg bg-[#040914]/92 border border-cyan-400/45 text-[11px] font-mono-tabular text-cyan-100 shadow-lg">
+        <div className="fixed bottom-[82px] left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-3 px-3.5 py-1 rounded-lg bg-[#040914]/92 border border-cyan-400/45 text-[11px] font-mono-tabular text-cyan-100 shadow-lg">
           <span className="inline-flex items-center gap-1 text-cyan-300 font-semibold font-sans">
             <Orbit className="w-3.5 h-3.5" />
             ISS CUPOLA · {globeMode ? '3D GLOBER' : 'FLAT DISK'}
@@ -276,7 +276,7 @@ export const VehicleFrameOverlay: React.FC<VehicleFrameOverlayProps> = ({
         </svg>
 
         {/* Bottom flight deck avionics strip */}
-        <div className="fixed bottom-[64px] md:bottom-4 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-3 px-3.5 py-1 rounded-lg bg-[#050912]/88 border border-sky-400/35 text-[11px] font-mono-tabular text-sky-100 shadow-lg">
+        <div className="fixed bottom-[82px] left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-3 px-3.5 py-1 rounded-lg bg-[#050912]/88 border border-sky-400/35 text-[11px] font-mono-tabular text-sky-100 shadow-lg">
           <span className="inline-flex items-center gap-1 text-sky-300 font-semibold font-sans">
             <Plane className="w-3.5 h-3.5" />
             COCKPIT · {globeMode ? '3D GLOBER' : 'FLAT DISK'}
@@ -366,7 +366,7 @@ export const VehicleFrameOverlay: React.FC<VehicleFrameOverlayProps> = ({
       </svg>
 
       {/* Marine Bow Readout */}
-      <div className="fixed bottom-[64px] md:bottom-4 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-3 px-3.5 py-1 rounded-lg bg-[#050b14]/90 border border-teal-400/40 text-[11px] font-mono-tabular text-teal-100 shadow-lg">
+      <div className="fixed bottom-[82px] left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-3 px-3.5 py-1 rounded-lg bg-[#050b14]/90 border border-teal-400/40 text-[11px] font-mono-tabular text-teal-100 shadow-lg">
         <span className="inline-flex items-center gap-1 text-teal-300 font-semibold font-sans">
           <Anchor className="w-3.5 h-3.5" />
           BOW VIEW · {globeMode ? '3D GLOBER' : 'FLAT DISK'}

@@ -185,9 +185,7 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
     <>
       {/* Compact rotating 3D compass positioned cleanly clear of right dock */}
       <div
-        className={`hidden sm:block fixed top-[88px] left-1/2 -translate-x-1/2 md:translate-x-0 md:left-auto z-10 w-16 h-16 pointer-events-none select-none opacity-85 transition-[right] duration-150 ${
-          rightDockOpen ? 'md:right-[296px]' : 'md:right-4'
-        }`}
+        className="hidden sm:block fixed top-[58px] right-3 z-10 w-14 h-14 pointer-events-none select-none opacity-85"
       >
         <div
           style={{ transform: `rotate(${snap.compassDeg}deg)` }}
@@ -212,7 +210,7 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
       {/* Coffee-cup caustic canvas with date, day of year & transparent flat Earth minimap + Red X */}
       {snap.layers.coffeeCup && (
         <div
-          className="fixed left-4 bottom-4 z-10 pointer-events-auto"
+          className="fixed left-3 bottom-[82px] z-10 pointer-events-auto"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <button
@@ -239,9 +237,7 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
       {/* Dynamic Legend */}
       {snap.layers.legend && (
         <div
-          className={`hidden xl:block fixed bottom-3 z-10 w-[236px] bg-[#0a101d]/78 backdrop-blur-sm border border-slate-400/20 rounded-xl px-3 py-2.5 text-xs shadow-xl pointer-events-auto transition-[right] duration-150 ${
-            rightDockOpen ? 'right-[296px]' : 'right-4'
-          }`}
+          className="hidden xl:block fixed bottom-[82px] right-3 z-10 w-[236px] bg-[#0a101d]/78 backdrop-blur-sm border border-slate-400/20 rounded-xl px-3 py-2.5 text-xs shadow-xl pointer-events-auto"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <button

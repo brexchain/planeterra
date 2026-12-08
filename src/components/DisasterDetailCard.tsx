@@ -38,7 +38,7 @@ export const DisasterDetailCard: React.FC<DisasterDetailCardProps> = ({
       ref={setPanelRef}
       style={dragStyle}
       aria-label="Selected Earthquake or Volcano Details"
-      className={`fixed top-[88px] z-20 w-[min(316px,calc(100vw-16px))] bg-[#0a101d]/88 backdrop-blur-md border rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[58px] z-20 w-[min(316px,calc(100vw-16px))] bg-[#0a101d]/88 backdrop-blur-md border rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2 text-xs transition-[right] duration-150 ${
         isQuake ? 'border-amber-400/50' : 'border-orange-500/50'
       } ${rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'} ${
         isDragging ? 'ring-1 ring-amber-400/75' : ''

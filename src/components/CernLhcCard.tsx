@@ -39,7 +39,7 @@ export const CernLhcCard: React.FC<CernLhcCardProps> = ({
     <aside
       ref={setPanelRef}
       style={dragStyle}
-      className={`fixed top-[88px] z-20 w-[min(308px,calc(100vw-16px))] bg-[#0a101d]/88 backdrop-blur-md border border-sky-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[58px] z-20 w-[min(308px,calc(100vw-16px))] bg-[#0a101d]/88 backdrop-blur-md border border-sky-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
         rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'
       } ${isDragging ? 'ring-1 ring-sky-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}

@@ -173,7 +173,7 @@ export const SideWorkspaceDock: React.FC<SideWorkspaceDockProps> = ({
   if (!visible) {
     return (
       <div
-        className="fixed top-[88px] right-0 z-20 flex flex-col items-end gap-1.5 pointer-events-auto"
+        className="fixed top-[126px] sm:top-[88px] right-0 z-20 flex flex-col items-end gap-4 sm:gap-2 pointer-events-auto"
         onPointerDown={(e) => e.stopPropagation()}
       >
         <button
@@ -183,10 +183,11 @@ export const SideWorkspaceDock: React.FC<SideWorkspaceDockProps> = ({
             onShow();
             blurOnDone(e);
           }}
-          className="inline-flex items-center gap-1 pl-2 pr-2 py-1.5 bg-[#0a101d]/88 backdrop-blur-md border border-r-0 border-emerald-400/45 rounded-l-xl text-[11px] font-semibold text-emerald-200 hover:border-emerald-300 shadow-xl cursor-pointer"
+          className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 pl-3.5 pr-3 py-2.5 sm:pl-2 sm:pr-2 sm:py-1.5 bg-[#0a101d]/92 backdrop-blur-md border border-r-0 border-emerald-400/50 rounded-l-xl text-xs sm:text-[11px] font-semibold text-emerald-200 hover:border-emerald-300 shadow-xl cursor-pointer"
         >
-          <ChevronLeft className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-          <Layers className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+          <ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-300 shrink-0" />
+          <Layers className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-300 shrink-0" />
+          <span className="sm:hidden">Panel</span>
           <span className="hidden sm:inline">Workspace</span>
         </button>
 
@@ -197,14 +198,14 @@ export const SideWorkspaceDock: React.FC<SideWorkspaceDockProps> = ({
             onToggleMobilePad();
             blurOnDone(e);
           }}
-          className={`inline-flex items-center gap-1 pl-2 pr-2 py-1.5 backdrop-blur-md border border-r-0 rounded-l-xl text-[11px] font-semibold shadow-lg cursor-pointer ${
+          className={`inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 pl-3.5 pr-3 py-2.5 sm:pl-2 sm:pr-2 sm:py-1.5 backdrop-blur-md border border-r-0 rounded-l-xl text-xs sm:text-[11px] font-semibold shadow-lg cursor-pointer ${
             mobilePadOpen
               ? 'bg-amber-500 text-slate-950 border-amber-300'
-              : 'bg-[#0a101d]/85 text-slate-200 border-slate-400/25 hover:border-amber-400'
+              : 'bg-[#0a101d]/90 text-slate-200 border-slate-400/30 hover:border-amber-400'
           }`}
         >
-          <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">Pad</span>
+          <Gamepad2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+          <span>Pad</span>
         </button>
       </div>
     );
@@ -223,7 +224,7 @@ export const SideWorkspaceDock: React.FC<SideWorkspaceDockProps> = ({
       ref={setPanelRef}
       aria-label="Inspect, Viewpoint & Craft Side Boxes"
       style={dragStyle}
-      className={`fixed top-[88px] right-2 sm:right-3 z-20 w-[min(276px,calc(100vw-16px))] max-h-[calc(100vh-100px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-slate-400/20 rounded-xl shadow-2xl pointer-events-auto text-xs text-slate-200 ${
+      className={`fixed top-[124px] sm:top-[88px] right-2 sm:right-3 z-20 w-[min(276px,calc(100vw-16px))] max-h-[calc(100vh-136px)] sm:max-h-[calc(100vh-100px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-slate-400/20 rounded-xl shadow-2xl pointer-events-auto text-xs text-slate-200 ${
         isDragging ? 'ring-1 ring-emerald-400/70' : ''
       }`}
       onPointerDown={(e) => e.stopPropagation()}

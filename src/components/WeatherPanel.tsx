@@ -138,7 +138,7 @@ export const WeatherPanel: React.FC<WeatherPanelProps> = ({
       ref={setPanelRef}
       style={dragStyle}
       aria-label="Live Weather & 3D Clouds Navigation Panel"
-      className={`fixed top-[88px] z-20 w-[min(338px,calc(100vw-16px))] max-h-[calc(100vh-100px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-cyan-400/40 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[58px] z-20 w-[min(338px,calc(100vw-16px))] max-h-[calc(100vh-146px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-cyan-400/40 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
         flightHudOpen
           ? rightDockOpen
             ? 'right-2 md:right-[636px]'

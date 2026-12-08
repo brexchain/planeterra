@@ -82,7 +82,7 @@ export const LocalGroundHud: React.FC<LocalGroundHudProps> = ({
     <section
       aria-label="Ground Detail HD Controls"
       onPointerDown={(e) => e.stopPropagation()}
-      className="fixed bottom-16 right-2 left-2 md:left-auto md:bottom-4 md:right-3 z-20 md:w-[348px] max-h-[60vh] md:max-h-[72vh] flex flex-col bg-[#0a1120]/90 backdrop-blur-md border border-emerald-400/35 rounded-xl shadow-2xl text-xs text-slate-200 pointer-events-auto"
+      className="fixed bottom-[82px] right-2 left-2 md:left-auto md:bottom-[82px] md:right-3 z-20 md:w-[348px] max-h-[56vh] md:max-h-[68vh] flex flex-col bg-[#0a1120]/90 backdrop-blur-md border border-emerald-400/35 rounded-xl shadow-2xl text-xs text-slate-200 pointer-events-auto"
     >
       {/* Header with Red X strictly in the upper-right corner */}
       <div className="relative px-3 pt-2.5 pb-2 border-b border-slate-400/15 pr-10 shrink-0">

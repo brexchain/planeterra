@@ -62,6 +62,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 interface ControlDrawerProps {
   open: boolean;
+  hideCollapsedHandle?: boolean;
   onToggleOpen: () => void;
   snap: EngineSnapshot;
   flightHudOpen: boolean;
@@ -153,6 +154,7 @@ function normToIssSpeed(norm: number): number {
 
 export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   open,
+  hideCollapsedHandle = false,
   onToggleOpen,
   snap,
   flightHudOpen,
@@ -248,9 +250,10 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
   }, [recordFilter]);
 
   if (!open) {
+    if (hideCollapsedHandle) return null;
     return (
       <div
-        className="fixed top-[88px] left-0 z-20 flex flex-col items-start gap-1.5 pointer-events-auto"
+        className="fixed top-[126px] sm:top-[88px] left-0 z-20 flex flex-col items-start gap-3 pointer-events-auto"
         onPointerDown={(e) => e.stopPropagation()}
       >
         <button
@@ -260,11 +263,12 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
             onToggleOpen();
             blurOnDone(e);
           }}
-          className="inline-flex items-center gap-1.5 pl-2 pr-2.5 py-1.5 bg-[#0a101d]/88 backdrop-blur-md text-slate-100 border border-l-0 border-amber-400/40 rounded-r-xl text-[11px] font-semibold hover:border-amber-300 shadow-xl cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-2 sm:gap-1.5 min-h-[44px] sm:min-h-0 pl-3 pr-3.5 py-2.5 sm:pl-2 sm:pr-2.5 sm:py-1.5 bg-[#0a101d]/92 backdrop-blur-md text-slate-100 border border-l-0 border-amber-400/45 rounded-r-xl text-xs sm:text-[11px] font-semibold hover:border-amber-300 shadow-xl cursor-pointer whitespace-nowrap"
         >
-          <SlidersHorizontal className="w-3.5 h-3.5 text-amber-300" />
+          <SlidersHorizontal className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-300 shrink-0" />
+          <span className="sm:hidden">Menu</span>
           <span className="hidden sm:inline">Controls</span>
-          <ChevronRight className="w-3.5 h-3.5 text-amber-300" />
+          <ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-300 shrink-0" />
         </button>
       </div>
     );
@@ -296,7 +300,7 @@ export const ControlDrawer: React.FC<ControlDrawerProps> = ({
     <aside
       ref={setPanelRef}
       style={dragStyle}
-      className={`fixed top-[88px] left-2 sm:left-3 z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-100px)] flex flex-col bg-[#0a101d]/86 backdrop-blur-md border border-slate-400/20 rounded-xl shadow-2xl pointer-events-auto ${
+      className={`fixed top-[58px] left-2 sm:left-3 z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-146px)] flex flex-col bg-[#0a101d]/88 backdrop-blur-xl border border-slate-400/20 rounded-2xl shadow-2xl pointer-events-auto ${
         isDragging ? 'ring-1 ring-amber-400/70' : ''
       }`}
       onPointerDown={(e) => e.stopPropagation()}
