@@ -1,5 +1,5 @@
-import React from 'react';
-import { Magnet, Move, RefreshCw, Sparkles, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Magnet, Maximize2, Minus, Move, RefreshCw, Sparkles, X } from 'lucide-react';
 import { useDraggablePanel } from '../hooks/useDraggablePanel';
 import { CernMagneticMode, MagneticFlowMode } from '../types/earth';
 
@@ -30,6 +30,7 @@ export const CernLhcCard: React.FC<CernLhcCardProps> = ({
   onReversePolarity,
   onHideCern,
 }) => {
+  const [minimized, setMinimized] = useState(false);
   const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
   const blurOnDone = (e: React.SyntheticEvent<HTMLElement>) => {
     (e.currentTarget as HTMLElement).blur();
@@ -39,7 +40,7 @@ export const CernLhcCard: React.FC<CernLhcCardProps> = ({
     <aside
       ref={setPanelRef}
       style={dragStyle}
-      className={`fixed top-[58px] z-20 w-[min(308px,calc(100vw-16px))] bg-[#0a101d]/88 backdrop-blur-md border border-sky-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[96px] z-20 w-[min(308px,calc(100vw-16px))] bg-[#0a101d]/88 backdrop-blur-md border border-sky-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
         rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'
       } ${isDragging ? 'ring-1 ring-sky-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
@@ -61,20 +62,36 @@ export const CernLhcCard: React.FC<CernLhcCardProps> = ({
             46.233° N, 6.056° E · Geneva · Center = N-Pole Axis
           </div>
         </div>
-        <button
-          type="button"
-          title="Close CERN LHC Magnetic Ring"
-          aria-label="Close CERN LHC Magnetic Ring"
-          onClick={(e) => {
-            onHideCern();
-            blurOnDone(e);
-          }}
-          className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            title={minimized ? 'Expand CERN LHC Card' : 'Minimize CERN LHC Card'}
+            aria-label={minimized ? 'Expand CERN LHC Card' : 'Minimize CERN LHC Card'}
+            onClick={(e) => {
+              setMinimized((prev) => !prev);
+              blurOnDone(e);
+            }}
+            className="p-1 rounded-md bg-slate-800/85 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+          >
+            {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            title="Close CERN LHC Magnetic Ring"
+            aria-label="Close CERN LHC Magnetic Ring"
+            onClick={(e) => {
+              onHideCern();
+              blurOnDone(e);
+            }}
+            className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
+      {!minimized && (
+        <>
       <div className="grid grid-cols-1 gap-1.5">
         {(
           [
@@ -198,6 +215,8 @@ export const CernLhcCard: React.FC<CernLhcCardProps> = ({
           {polarityDir > 0 ? 'N → S' : 'S → N'}
         </button>
       </div>
+        </>
+      )}
     </aside>
   );
 };

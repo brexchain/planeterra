@@ -93,6 +93,7 @@ const INSPECT_MODES: Array<{ id: TerrainMode; label: string; title: string }> = 
   { id: 'reliefSlope', label: 'Slope', title: 'Tectonic scarp gradient & relief contrast' },
   { id: 'infrared', label: 'Infrared', title: 'Altitude bands relative to Lighthouse elevation' },
   { id: 'sight', label: 'Sight', title: '360° line-of-sight horizon visibility from Lighthouse' },
+  { id: 'twilight', label: 'Twilight', title: 'Darkened night & civil/nautical/astronomical Dämmerung glow' },
   { id: 'magneticOnly', label: 'Mag Only', title: 'Hide Earth surface and isolate magnetic flux' },
 ];
 
@@ -515,7 +516,7 @@ export const SideWorkspaceDock: React.FC<SideWorkspaceDockProps> = ({
               <Compass className="w-3.5 h-3.5 text-amber-300 shrink-0" />
               <span className="text-[11px] font-semibold text-amber-200">Viewpoint</span>
               <span className="text-[10px] font-mono-tabular text-slate-400 truncate">
-                · {snap.eyeView ? 'Lighthouse' : snap.globeMode ? '3D Globe' : 'Disk'}
+                · {snap.eyeView ? 'Lighthouse' : snap.globeMode ? 'Globus' : 'Earth plane'}
               </span>
               {viewpointBoxOpen ? (
                 <ChevronDown className="w-3 h-3 text-slate-400 ml-auto shrink-0" />
@@ -604,7 +605,7 @@ export const SideWorkspaceDock: React.FC<SideWorkspaceDockProps> = ({
                   <button
                     type="button"
                     aria-pressed={snap.globeMode}
-                    title={snap.globeMode ? 'Switch back to Flat Disk' : 'Switch to 3D Globe'}
+                    title={snap.globeMode ? 'Switch back to Earth plane view' : 'Switch to 3D Globus view'}
                     onClick={(e) => {
                       onToggleGlobe();
                       blurOnDone(e);
@@ -616,7 +617,7 @@ export const SideWorkspaceDock: React.FC<SideWorkspaceDockProps> = ({
                     }`}
                   >
                     <Globe2 className="w-3 h-3 shrink-0" />
-                    {snap.globeMode ? '3D Globe' : 'Disk'}
+                    {snap.globeMode ? 'Earth plane view' : 'Globus view'}
                   </button>
 
                   {snap.globeMode ? (

@@ -64,7 +64,7 @@ const PRESET_SPEED_VALUES = new Set([
   '2880',
   '86400',
   '2592000',
-  '31536000',
+  '34713360',
   '315576000',
   '3155760000',
   '31557600000',
@@ -415,7 +415,7 @@ export const SunTravelBar: React.FC<SunTravelBarProps> = ({
                     ['3600', '1h/s'],
                     ['86400', '1d/s'],
                     ['2592000', '30d/s'],
-                    ['31536000', '1y/s'],
+                    ['34713360', '1.1y/s'],
                     ['315576000', '10y/s'],
                     ['3155760000', '100y/s'],
                     ['31557600000', '1000y/s'],
@@ -470,7 +470,7 @@ export const SunTravelBar: React.FC<SunTravelBarProps> = ({
                   <option value="2880">1d/30s</option>
                   <option value="86400">1d/s</option>
                   <option value="2592000">30d/s</option>
-                  <option value="31536000">1y/s</option>
+                  <option value="34713360">1.1y/s</option>
                   <option value="315576000">10y/s</option>
                   <option value="3155760000">100y/s</option>
                   <option value="31557600000">1000y/s</option>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Activity,
   CalendarClock,
@@ -6,6 +6,8 @@ import {
   Flame,
   Globe2,
   MapPin,
+  Maximize2,
+  Minus,
   Move,
   Waves,
   X,
@@ -31,6 +33,7 @@ export const DisasterDetailCard: React.FC<DisasterDetailCardProps> = ({
   onToggleGlobe,
 }) => {
   const isQuake = event.kind === 'earthquake';
+  const [minimized, setMinimized] = useState(false);
   const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
 
   return (
@@ -38,7 +41,7 @@ export const DisasterDetailCard: React.FC<DisasterDetailCardProps> = ({
       ref={setPanelRef}
       style={dragStyle}
       aria-label="Selected Earthquake or Volcano Details"
-      className={`fixed top-[58px] z-20 w-[min(316px,calc(100vw-16px))] bg-[#0a101d]/88 backdrop-blur-md border rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[96px] z-20 w-[min(316px,calc(100vw-16px))] bg-[#0a101d]/88 backdrop-blur-md border rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2 text-xs transition-[right] duration-150 ${
         isQuake ? 'border-amber-400/50' : 'border-orange-500/50'
       } ${rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'} ${
         isDragging ? 'ring-1 ring-amber-400/75' : ''
@@ -70,17 +73,30 @@ export const DisasterDetailCard: React.FC<DisasterDetailCardProps> = ({
             {event.title}
           </h3>
         </div>
-        <button
-          type="button"
-          title="Close Disaster Detail Card"
-          aria-label="Close Disaster Detail Card"
-          onClick={onClose}
-          className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer shrink-0 transition-colors"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            title={minimized ? 'Expand Disaster Card' : 'Minimize Disaster Card'}
+            aria-label={minimized ? 'Expand Disaster Card' : 'Minimize Disaster Card'}
+            onClick={() => setMinimized((prev) => !prev)}
+            className="p-1 rounded-md bg-slate-800/85 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+          >
+            {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            title="Close Disaster Detail Card"
+            aria-label="Close Disaster Detail Card"
+            onClick={onClose}
+            className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer shrink-0 transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
+      {!minimized && (
+        <>
       {/* Key Metrics */}
       <div className="grid grid-cols-2 gap-1.5 bg-slate-900/80 border border-slate-700/60 rounded-lg p-2 font-mono-tabular text-[11px]">
         <div>
@@ -147,7 +163,7 @@ export const DisasterDetailCard: React.FC<DisasterDetailCardProps> = ({
           }`}
         >
           <Globe2 className="w-3.5 h-3.5" />
-          {globeMode ? 'On Glober' : 'Compare Glober'}
+          {globeMode ? 'Earth plane view' : 'Globus view'}
         </button>
         {event.url && (
           <a
@@ -161,6 +177,8 @@ export const DisasterDetailCard: React.FC<DisasterDetailCardProps> = ({
           </a>
         )}
       </div>
+        </>
+      )}
     </aside>
   );
 };

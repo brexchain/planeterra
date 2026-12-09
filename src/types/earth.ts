@@ -32,7 +32,8 @@ export type TerrainMode =
   | 'infrared'
   | 'sight'
   | 'magneticOnly'
-  | 'weather';
+  | 'weather'
+  | 'twilight';
 
 export type MagneticPresetId =
   | 'twoRing'
@@ -42,7 +43,15 @@ export type MagneticPresetId =
   | 'birkelandHelix'
   | 'doubleTorusCell';
 
-export type HistoricalMapId = 'gleason1892' | 'tartaria1587' | 'antarctica1570';
+export type HistoricalMapId =
+  | 'gleason1892'
+  | 'mercator1569'
+  | 'piriReis1513'
+  | 'fraMauro1459'
+  | 'alIdrisi1154'
+  | 'ptolemy150'
+  | 'tartaria1587'
+  | 'antarctica1570';
 
 export type MagneticFlowMode = 'dc' | 'ac';
 
@@ -238,6 +247,8 @@ export interface DisasterSnapshot {
 
 export type WasdTarget = 'lighthouse' | 'map';
 
+export type SphereControlMode = 'auto' | 'move' | 'orbit' | 'look';
+
 export type EyeAltitudePreset = 'localDetail' | 'ground' | 'lighthouse' | 'airliner' | 'iss';
 
 export interface ObsWeatherInfo {
@@ -402,12 +413,14 @@ export interface LayerToggles {
   flatOceans: boolean;
   graticule: boolean;
   dayNight: boolean;
+  terminatorLine: boolean;
   sunMoon: boolean;
   peakLabels: boolean;
   cityLabels: boolean;
   trenchLabels: boolean;
   lidarLabels: boolean;
   geoLabels: boolean;
+  autoCullZoomLabels: boolean;
   magLines: boolean;
   magDots: boolean;
   magRings: boolean;
@@ -468,6 +481,7 @@ export interface EngineSnapshot {
   bandStep: number;
   agl: number;
   meshDetail: number;
+  autoMeshLod: boolean;
   wireframeColor: string;
   polarityDir: 1 | -1;
   sunLat: number;

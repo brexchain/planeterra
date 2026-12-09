@@ -258,7 +258,7 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
 
   const normFlipDeg = ((flipDeg % 360) + 360) % 360;
   const flipFaceLabel = globeMode
-    ? 'Glober lock'
+    ? 'Globus lock'
     : normFlipDeg > 90 && normFlipDeg < 270
       ? 'Underside'
       : normFlipDeg === 90 || normFlipDeg === 270
@@ -769,7 +769,7 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
                 Flip Plate
               </span>
               <span className="font-mono-tabular text-[10.5px] text-indigo-300">
-                {globeMode ? 'Glober lock' : `${normFlipDeg}° · ${flipFaceLabel}`}
+                {globeMode ? 'Globus lock' : `${normFlipDeg}° · ${flipFaceLabel}`}
               </span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -813,7 +813,7 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
               <button
                 type="button"
                 disabled={globeMode}
-                title={globeMode ? 'Switch to Flat Disk to flip' : 'Set to 0° (Top Face)'}
+                title={globeMode ? 'Switch to Earth plane view to flip' : 'Set to 0° (Top Face)'}
                 onClick={(e) => {
                   onSetDiskFlipDeg(0);
                   (e.currentTarget as HTMLElement).blur();
@@ -829,7 +829,7 @@ export const NavigatorRig: React.FC<NavigatorRigProps> = ({
               <button
                 type="button"
                 disabled={globeMode}
-                title={globeMode ? 'Switch to Flat Disk to flip' : 'Set to 180° (Underside)'}
+                title={globeMode ? 'Switch to Earth plane view to flip' : 'Set to 180° (Underside)'}
                 onClick={(e) => {
                   onSetDiskFlipDeg(180);
                   (e.currentTarget as HTMLElement).blur();

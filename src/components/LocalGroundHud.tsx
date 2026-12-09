@@ -9,6 +9,8 @@ import {
   Layers,
   LocateFixed,
   MapPin,
+  Maximize2,
+  Minus,
   Mountain,
   Trash2,
   Waves,
@@ -35,6 +37,10 @@ interface LocalGroundHudProps {
     filter?: LocalGroundSnapshot['filter'];
     eyeAglM?: number;
   }) => void;
+  cityLabels?: boolean;
+  peakLabels?: boolean;
+  onToggleCityLabels?: () => void;
+  onTogglePeakLabels?: () => void;
 }
 
 const KIND_META: Record<LocalLandmarkKind, { badge: string; colorClass: string }> = {
@@ -57,8 +63,13 @@ export const LocalGroundHud: React.FC<LocalGroundHudProps> = ({
   onDeleteSavedArea,
   onFocusFeature,
   onUpdateOptions,
+  cityLabels = true,
+  peakLabels = true,
+  onToggleCityLabels,
+  onTogglePeakLabels,
 }) => {
   const [showSavedTab, setShowSavedTab] = useState(false);
+  const [minimized, setMinimized] = useState(false);
 
   const filteredFeatures = useMemo(() => {
     return local.features.filter((f) => {
@@ -84,17 +95,28 @@ export const LocalGroundHud: React.FC<LocalGroundHudProps> = ({
       onPointerDown={(e) => e.stopPropagation()}
       className="fixed bottom-[82px] right-2 left-2 md:left-auto md:bottom-[82px] md:right-3 z-20 md:w-[348px] max-h-[56vh] md:max-h-[68vh] flex flex-col bg-[#0a1120]/90 backdrop-blur-md border border-emerald-400/35 rounded-xl shadow-2xl text-xs text-slate-200 pointer-events-auto"
     >
-      {/* Header with Red X strictly in the upper-right corner */}
-      <div className="relative px-3 pt-2.5 pb-2 border-b border-slate-400/15 pr-10 shrink-0">
-        <button
-          type="button"
-          title="Exit Ground Detail HD back to Disk/Orbit"
-          aria-label="Close Ground Detail HD"
-          onClick={onExit}
-          className="absolute top-2 right-2 p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+      {/* Header with Minimize & Red X strictly in the upper-right corner */}
+      <div className="relative px-3 pt-2.5 pb-2 border-b border-slate-400/15 pr-16 shrink-0">
+        <div className="absolute top-2 right-2 flex items-center gap-1">
+          <button
+            type="button"
+            title={minimized ? 'Expand Ground Detail HD' : 'Minimize Ground Detail HD'}
+            aria-label={minimized ? 'Expand Ground Detail HD' : 'Minimize Ground Detail HD'}
+            onClick={() => setMinimized((prev) => !prev)}
+            className="p-1 rounded-md bg-slate-800/85 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+          >
+            {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            title="Exit Ground Detail HD back to Disk/Orbit"
+            aria-label="Close Ground Detail HD"
+            onClick={onExit}
+            className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
 
         <div className="flex items-center gap-1.5 min-w-0">
           <Mountain className="w-4 h-4 text-emerald-300 shrink-0" />
@@ -125,6 +147,8 @@ export const LocalGroundHud: React.FC<LocalGroundHudProps> = ({
         </div>
       </div>
 
+      {!minimized && (
+        <>
       {/* Primary Mobile Actions: My GPS + Save Offline + Orbit */}
       <div className="px-3 py-2 border-b border-slate-400/15 space-y-1.5 shrink-0">
         <div className="grid grid-cols-2 gap-1.5">
@@ -245,6 +269,41 @@ export const LocalGroundHud: React.FC<LocalGroundHudProps> = ({
             Grid
           </button>
         </div>
+
+        {(onToggleCityLabels || onTogglePeakLabels) && (
+          <div className="grid grid-cols-2 gap-1">
+            {onToggleCityLabels && (
+              <button
+                type="button"
+                aria-pressed={cityLabels}
+                onClick={onToggleCityLabels}
+                className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10.5px] border cursor-pointer ${
+                  cityLabels
+                    ? 'bg-slate-700/90 border-slate-400/70 text-slate-100 font-semibold'
+                    : 'bg-slate-900/75 border-slate-700/60 text-slate-400'
+                }`}
+              >
+                <MapPin className="w-3 h-3" />
+                {cityLabels ? 'City Names On' : 'City Names Off'}
+              </button>
+            )}
+            {onTogglePeakLabels && (
+              <button
+                type="button"
+                aria-pressed={peakLabels}
+                onClick={onTogglePeakLabels}
+                className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[10.5px] border cursor-pointer ${
+                  peakLabels
+                    ? 'bg-amber-600/35 border-amber-400/70 text-amber-100 font-semibold'
+                    : 'bg-slate-900/75 border-slate-700/60 text-slate-400'
+                }`}
+              >
+                <Mountain className="w-3 h-3" />
+                {peakLabels ? 'Peak Names On' : 'Peak Names Off'}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Sub-Tabs: Recognized Local Features vs Saved Offline Areas */}
@@ -392,6 +451,8 @@ export const LocalGroundHud: React.FC<LocalGroundHudProps> = ({
           Drag to look · WASD/Pad to walk · Tap badge to inspect
         </span>
       </div>
+        </>
+      )}
     </section>
   );
 };

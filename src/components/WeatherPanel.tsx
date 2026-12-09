@@ -7,7 +7,10 @@ import {
   Compass,
   Globe2,
   Layers,
+  Maximize2,
+  Minus,
   Move,
+  Orbit,
   Pause,
   Play,
   RefreshCw,
@@ -35,6 +38,7 @@ interface WeatherPanelProps {
     precip?: boolean;
   }) => void;
   onSelectStation: (stationId: string) => void;
+  onFocusIssOverview: () => void;
   onToggleGlobe: () => void;
 }
 
@@ -97,8 +101,10 @@ export const WeatherPanel: React.FC<WeatherPanelProps> = ({
   onSetRealAlt,
   onSetFilters,
   onSelectStation,
+  onFocusIssOverview,
   onToggleGlobe,
 }) => {
+  const [minimized, setMinimized] = useState(false);
   const [stationFilter, setStationFilter] = useState<'all' | 'precip' | 'cloudy'>('all');
   const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
 
@@ -138,7 +144,7 @@ export const WeatherPanel: React.FC<WeatherPanelProps> = ({
       ref={setPanelRef}
       style={dragStyle}
       aria-label="Live Weather & 3D Clouds Navigation Panel"
-      className={`fixed top-[58px] z-20 w-[min(338px,calc(100vw-16px))] max-h-[calc(100vh-146px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-cyan-400/40 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[96px] z-20 w-[min(338px,calc(100vw-16px))] max-h-[calc(100vh-184px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-cyan-400/40 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
         flightHudOpen
           ? rightDockOpen
             ? 'right-2 md:right-[636px]'
@@ -149,7 +155,7 @@ export const WeatherPanel: React.FC<WeatherPanelProps> = ({
       } ${isDragging ? 'ring-1 ring-cyan-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Draggable Header + Upper-Right Red X Close Button */}
+      {/* Draggable Header + Minimize (Minus) before Red X Close Button */}
       <div
         {...dragHandleProps}
         className="flex items-start justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
@@ -203,6 +209,18 @@ export const WeatherPanel: React.FC<WeatherPanelProps> = ({
           </button>
           <button
             type="button"
+            title={minimized ? 'Expand Weather Panel' : 'Minimize Weather Panel'}
+            aria-label={minimized ? 'Expand Weather Panel' : 'Minimize Weather Panel'}
+            onClick={(e) => {
+              setMinimized((p) => !p);
+              blurOnDone(e);
+            }}
+            className="p-1 rounded-md bg-slate-800/90 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+          >
+            {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
             title="Close Weather Panel"
             aria-label="Close Weather Panel"
             onClick={(e) => {
@@ -215,6 +233,9 @@ export const WeatherPanel: React.FC<WeatherPanelProps> = ({
           </button>
         </div>
       </div>
+
+      {!minimized && (
+      <>
 
       {/* Real-data Error State */}
       {weather.status === 'error' && (
@@ -365,22 +386,35 @@ export const WeatherPanel: React.FC<WeatherPanelProps> = ({
           </div>
         </div>
 
-        {/* Altitude Scale & Projection Comparison (Flat Disk vs Glober) */}
-        <div className="grid grid-cols-2 gap-1.5">
+        {/* Altitude Scale, ISS Overview & Projection Comparison (Earth plane vs Globus) */}
+        <div className="grid grid-cols-3 gap-1.5">
           <button
             type="button"
             onClick={(e) => {
               onSetRealAlt(!weather.realAltMode);
               blurOnDone(e);
             }}
-            className={`inline-flex items-center justify-center gap-1 py-1 px-2 rounded border text-[10.5px] font-medium cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded border text-[10.5px] font-medium cursor-pointer ${
               weather.realAltMode
                 ? 'bg-amber-500/20 border-amber-400 text-amber-100 font-semibold'
                 : 'bg-cyan-500/20 border-cyan-400 text-cyan-100 font-semibold'
             }`}
           >
-            <Layers className="w-3 h-3" />
-            {weather.realAltMode ? 'True Cloud Alt' : 'Boosted Layers'}
+            <Layers className="w-3 h-3 shrink-0" />
+            <span className="truncate">{weather.realAltMode ? 'True Alt' : 'Boosted'}</span>
+          </button>
+
+          <button
+            type="button"
+            title="Tilted ISS-height view of global weather systems"
+            onClick={(e) => {
+              onFocusIssOverview();
+              blurOnDone(e);
+            }}
+            className="inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded border text-[10.5px] font-semibold bg-amber-500/20 border-amber-400/65 text-amber-100 hover:bg-amber-500/35 cursor-pointer"
+          >
+            <Orbit className="w-3 h-3 text-amber-300 shrink-0" />
+            <span className="truncate">ISS View</span>
           </button>
 
           <button
@@ -389,14 +423,14 @@ export const WeatherPanel: React.FC<WeatherPanelProps> = ({
               onToggleGlobe();
               blurOnDone(e);
             }}
-            className={`inline-flex items-center justify-center gap-1 py-1 px-2 rounded border text-[10.5px] font-semibold cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded border text-[10.5px] font-semibold cursor-pointer ${
               globeMode
                 ? 'bg-indigo-600/85 border-indigo-400 text-white'
                 : 'bg-slate-800/85 border-slate-600/60 text-slate-100 hover:border-sky-400'
             }`}
           >
-            <Globe2 className="w-3 h-3" />
-            {globeMode ? 'On Glober' : 'On Flat Disk'}
+            <Globe2 className="w-3 h-3 shrink-0" />
+            <span className="truncate">{globeMode ? 'Earth plane view' : 'Globus view'}</span>
           </button>
         </div>
 
@@ -516,6 +550,8 @@ export const WeatherPanel: React.FC<WeatherPanelProps> = ({
           )}
         </div>
       </div>
+      </>
+      )}
     </aside>
   );
 };

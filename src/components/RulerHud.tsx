@@ -1,5 +1,5 @@
-import React from 'react';
-import { Check, Ruler, Trash2, Undo2, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Check, Maximize2, Minus, Ruler, Trash2, Undo2, X } from 'lucide-react';
 import { RulerState } from '../types/earth';
 
 interface RulerHudProps {
@@ -15,6 +15,8 @@ export const RulerHud: React.FC<RulerHudProps> = ({
   onFinishPlacing,
   onClear,
 }) => {
+  const [minimized, setMinimized] = useState(false);
+
   if (!ruler.active && ruler.points.length === 0) return null;
 
   const blurOnDone = (e: React.SyntheticEvent<HTMLElement>) => {
@@ -56,7 +58,7 @@ export const RulerHud: React.FC<RulerHudProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {ruler.active && (
+          {!minimized && ruler.active && (
             <button
               type="button"
               onClick={(e) => {
@@ -69,28 +71,44 @@ export const RulerHud: React.FC<RulerHudProps> = ({
               Done Placing
             </button>
           )}
+          {!minimized && (
+            <>
+              <button
+                type="button"
+                disabled={ruler.points.length === 0}
+                onClick={(e) => {
+                  onUndo();
+                  blurOnDone(e);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] bg-slate-800/80 text-slate-200 border border-slate-600/50 rounded hover:border-slate-400 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <Undo2 className="w-3 h-3" />
+                Undo
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  onClear();
+                  blurOnDone(e);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] bg-rose-950/70 text-rose-200 border border-rose-500/40 rounded hover:bg-rose-900/80 cursor-pointer whitespace-nowrap"
+              >
+                <Trash2 className="w-3 h-3" />
+                Clear
+              </button>
+            </>
+          )}
           <button
             type="button"
-            disabled={ruler.points.length === 0}
+            title={minimized ? 'Expand Distance Ruler' : 'Minimize Distance Ruler'}
+            aria-label={minimized ? 'Expand Distance Ruler' : 'Minimize Distance Ruler'}
             onClick={(e) => {
-              onUndo();
+              setMinimized((prev) => !prev);
               blurOnDone(e);
             }}
-            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] bg-slate-800/80 text-slate-200 border border-slate-600/50 rounded hover:border-slate-400 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            className="p-1 rounded-md bg-slate-800/85 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
           >
-            <Undo2 className="w-3 h-3" />
-            Undo
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              onClear();
-              blurOnDone(e);
-            }}
-            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] bg-rose-950/70 text-rose-200 border border-rose-500/40 rounded hover:bg-rose-900/80 cursor-pointer whitespace-nowrap"
-          >
-            <Trash2 className="w-3 h-3" />
-            Clear
+            {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
           </button>
           <button
             type="button"
@@ -107,7 +125,7 @@ export const RulerHud: React.FC<RulerHudProps> = ({
         </div>
       </div>
 
-      {ruler.segmentsKm.length > 0 && (
+      {!minimized && ruler.segmentsKm.length > 0 && (
         <div className="mt-1.5 pt-1.5 border-t border-slate-400/15 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono-tabular text-slate-300">
           {ruler.segmentsKm.map((km, idx) => (
             <span key={idx} className="whitespace-nowrap">
@@ -118,7 +136,7 @@ export const RulerHud: React.FC<RulerHudProps> = ({
         </div>
       )}
 
-      {ruler.active && (
+      {!minimized && ruler.active && (
         <div className="mt-1 text-[11px] text-teal-200/80">
           Left-click map to add waypoints · Esc or Done Placing to exit ruler mode
         </div>

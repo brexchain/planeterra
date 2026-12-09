@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Maximize2, Minus, X } from 'lucide-react';
 import { DISK_RAD, formatSimUtc, lonLatToPlaneXY, RAD_DEG } from '../engine/astronomy';
 import { EngineSnapshot } from '../types/earth';
 
@@ -31,6 +31,8 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
   onCloseLegend,
 }) => {
   const cupCanvasRef = useRef<HTMLCanvasElement>(null);
+  const [cupMinimized, setCupMinimized] = useState(false);
+  const [legendMinimized, setLegendMinimized] = useState(false);
 
   useEffect(() => {
     if (!snap.layers.coffeeCup) return;
@@ -183,9 +185,9 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
 
   return (
     <>
-      {/* Compact rotating 3D compass positioned cleanly clear of right dock */}
+      {/* Compact rotating 3D compass positioned cleanly clear of two-row header */}
       <div
-        className="hidden sm:block fixed top-[58px] right-3 z-10 w-14 h-14 pointer-events-none select-none opacity-85"
+        className="hidden sm:block fixed top-[96px] right-3 z-10 w-14 h-14 pointer-events-none select-none opacity-85"
       >
         <div
           style={{ transform: `rotate(${snap.compassDeg}deg)` }}
@@ -207,30 +209,78 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
         <div className="absolute left-1/2 -top-2 -ml-1 w-0 h-0 border-l-[4px] border-r-[4px] border-b-[7px] border-l-transparent border-r-transparent border-b-amber-300" />
       </div>
 
-      {/* Coffee-cup caustic canvas with date, day of year & transparent flat Earth minimap + Red X */}
+      {/* Coffee-cup caustic canvas with Minimize + Red X */}
       {snap.layers.coffeeCup && (
         <div
           className="fixed left-3 bottom-[82px] z-10 pointer-events-auto"
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <button
-            type="button"
-            title="Close Coffee-Cup Caustic"
-            aria-label="Close Coffee-Cup Caustic"
-            onClick={(e) => {
-              onCloseCoffeeCup();
-              (e.currentTarget as HTMLElement).blur();
-            }}
-            className="absolute top-1.5 right-1.5 z-10 p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors shadow"
-          >
-            <X className="w-3 h-3" />
-          </button>
-          <canvas
-            ref={cupCanvasRef}
-            width={240}
-            height={276}
-            className="rounded-xl border border-slate-400/25 shadow-xl block"
-          />
+          {cupMinimized ? (
+            <div className="flex items-center gap-2 bg-[#0a101d]/90 backdrop-blur-md border border-amber-400/35 rounded-xl px-2.5 py-1.5 shadow-xl text-[11px] text-amber-200 font-semibold">
+              <span>Coffee-Cup Caustic</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  title="Expand Coffee-Cup Caustic"
+                  aria-label="Expand Coffee-Cup Caustic"
+                  onClick={(e) => {
+                    setCupMinimized(false);
+                    (e.currentTarget as HTMLElement).blur();
+                  }}
+                  className="p-1 rounded-md bg-slate-800/85 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+                >
+                  <Maximize2 className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  title="Close Coffee-Cup Caustic"
+                  aria-label="Close Coffee-Cup Caustic"
+                  onClick={(e) => {
+                    onCloseCoffeeCup();
+                    (e.currentTarget as HTMLElement).blur();
+                  }}
+                  className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="relative">
+              <div className="absolute top-1.5 right-1.5 z-10 flex items-center gap-1">
+                <button
+                  type="button"
+                  title="Minimize Coffee-Cup Caustic"
+                  aria-label="Minimize Coffee-Cup Caustic"
+                  onClick={(e) => {
+                    setCupMinimized(true);
+                    (e.currentTarget as HTMLElement).blur();
+                  }}
+                  className="p-1 rounded-md bg-slate-800/85 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors shadow"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  title="Close Coffee-Cup Caustic"
+                  aria-label="Close Coffee-Cup Caustic"
+                  onClick={(e) => {
+                    onCloseCoffeeCup();
+                    (e.currentTarget as HTMLElement).blur();
+                  }}
+                  className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors shadow"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+              <canvas
+                ref={cupCanvasRef}
+                width={240}
+                height={276}
+                className="rounded-xl border border-slate-400/25 shadow-xl block"
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -240,18 +290,38 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
           className="hidden xl:block fixed bottom-[82px] right-3 z-10 w-[236px] bg-[#0a101d]/78 backdrop-blur-sm border border-slate-400/20 rounded-xl px-3 py-2.5 text-xs shadow-xl pointer-events-auto"
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <button
-            type="button"
-            title="Close Legend"
-            aria-label="Close Legend"
-            onClick={(e) => {
-              onCloseLegend();
-              (e.currentTarget as HTMLElement).blur();
-            }}
-            className="absolute top-1.5 right-1.5 p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
-          >
-            <X className="w-3 h-3" />
-          </button>
+          <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+            <button
+              type="button"
+              title={legendMinimized ? 'Expand Legend' : 'Minimize Legend'}
+              aria-label={legendMinimized ? 'Expand Legend' : 'Minimize Legend'}
+              onClick={(e) => {
+                setLegendMinimized((prev) => !prev);
+                (e.currentTarget as HTMLElement).blur();
+              }}
+              className="p-1 rounded-md bg-slate-800/85 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+            >
+              {legendMinimized ? <Maximize2 className="w-3 h-3" /> : <Minus className="w-3 h-3" />}
+            </button>
+            <button
+              type="button"
+              title="Close Legend"
+              aria-label="Close Legend"
+              onClick={(e) => {
+                onCloseLegend();
+                (e.currentTarget as HTMLElement).blur();
+              }}
+              className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+          {legendMinimized ? (
+            <div className="font-semibold text-slate-200 pr-12 truncate">
+              Legend · {snap.mode === 'lidarXray' ? 'LiDAR' : snap.mode === 'bathymetry' ? 'Sea Depths' : snap.mode === 'reliefSlope' ? 'Slope' : snap.mode === 'twilight' ? 'Twilight / Dämmerung' : snap.mode === 'magneticOnly' ? 'Magnetic' : snap.mode}
+            </div>
+          ) : (
+            <>
         {snap.mode === 'terrain' && (
           <>
             <div className="font-semibold text-slate-100">Elevation / Depth</div>
@@ -456,6 +526,29 @@ export const CompassAndLegend: React.FC<CompassAndLegendProps> = ({
             </div>
           </div>
         )}
+        {snap.mode === 'twilight' && (
+          <div className="space-y-1.5">
+            <div className="font-semibold text-amber-200 pr-6">Twilight &amp; Dämmerung</div>
+            <div
+              className="h-3 rounded my-1"
+              style={{
+                background:
+                  'linear-gradient(90deg,#03060f 0%,#0b1433 24%,#1d3b78 44%,#a83b66 64%,#f58024 82%,#ffe09e 100%)',
+              }}
+            />
+            <div className="flex justify-between text-[10.5px] text-slate-400 font-mono-tabular">
+              <span>Night &lt;−18°</span>
+              <span>Astro −12°</span>
+              <span>Naut −6°</span>
+              <span>Civil 0°</span>
+            </div>
+            <div className="text-[10.5px] text-amber-200/85 pt-0.5 border-t border-slate-700/50">
+              Deep darkened night sky &amp; horizon Dämmerung scatter · visible in Walk 0 m &amp; HD 28 m ground modes
+            </div>
+          </div>
+        )}
+            </>
+          )}
         </div>
       )}
     </>

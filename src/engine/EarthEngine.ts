@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ECLIPSES } from '../data/eclipses';
+import { COMMERCIAL_FLIGHTS } from '../data/flights';
 import { LIDAR_ARCHAEOLOGY_SITES, LidarArchaeologySite } from '../data/lidarSites';
 import { buildAllPlaces } from '../data/places';
 import { SUBSEA_CABLES } from '../data/subseaCables';
+import { WORLD_RECORD_YACHTS } from '../data/yachts';
 import {
   CernMagneticMode,
   ContextMenuState,
@@ -22,6 +24,7 @@ import {
   PlaceEntry,
   RideSpeedMode,
   RulerPoint,
+  SphereControlMode,
   SubseaCableSnapshot,
   TerrainMode,
   WasdTarget,
@@ -126,7 +129,7 @@ void main() {
 const TERRAIN_FRAG = `
 precision highp float;
 uniform sampler2D uTex, uHistTex;
-uniform float uN, uHS, uCell, uMoonK, uGrat, uDN, uMode, uLOS, uObsAlt, uBand, uFacet, uSnow, uDecLag, uFlatOcean, uHistAlpha, uUnderside;
+uniform float uN, uHS, uCell, uMoonK, uGrat, uDN, uTermLine, uMode, uLOS, uObsAlt, uBand, uFacet, uSnow, uDecLag, uFlatOcean, uHistAlpha, uUnderside, uCamDist;
 uniform vec2 uSun, uMoon, uObsUv;
 varying vec2 vUv;
 varying float vH;
@@ -284,7 +287,7 @@ void main() {
       col = mix(vec3(0.19, 0.22, 0.27), vec3(0.32, 0.35, 0.40), smoothstep(0.0, 3500.0, h));
     }
     col = mix(col, vec3(0.65, 0.92, 1.00), ln(h, 1.3) * 0.55);
-  } else if (uMode > 5.5) {
+  } else if (uMode > 5.5 && uMode < 6.5) {
     // Mode 6: NASA LiDAR Super X-Ray (Canopy-Stripped Bare-Earth Local Relief Model)
     float ring1 = (
       Heff(vUv + vec2(px.x * 2.0, 0.0)) + Heff(vUv - vec2(px.x * 2.0, 0.0)) +
@@ -312,7 +315,7 @@ void main() {
     xr = mix(xr, vec3(0.75, 0.98, 1.00), xrContour);
     xr = mix(xr, vec3(0.30, 0.95, 0.90), ln(h, 1.35) * 0.72);
     col = xr;
-  } else if (uMode > 4.5) {
+  } else if (uMode > 4.5 && uMode < 5.5) {
     // Mode 5: Slope Steepness & Tectonic Relief
     float dhx = Heff(vUv + vec2(px.x, 0.0)) - Heff(vUv - vec2(px.x, 0.0));
     float dhy = Heff(vUv + vec2(0.0, px.y)) - Heff(vUv - vec2(0.0, px.y));
@@ -323,7 +326,7 @@ void main() {
     sc = mix(sc, vec3(0.98, 0.26, 0.18), smoothstep(0.55, 0.85, slope));
     sc = mix(sc, vec3(1.00, 0.88, 0.72), smoothstep(0.85, 1.0, slope));
     col = mix(sc, vec3(0.70, 0.92, 1.00), ln(h, 1.2) * 0.45);
-  } else if (uMode > 0.5) {
+  } else if (uMode > 0.5 && uMode < 2.5) {
     if (uMode < 1.5) {
       col = h >= uObsAlt ? irPal(floor((h - uObsAlt) / uBand)) : col * vec3(0.42, 0.50, 0.70);
     } else {
@@ -343,14 +346,15 @@ void main() {
     }
   } else {
     float stepH = h <= 0.0 ? 1000.0 : (lat < -60.0 ? 400.0 : 500.0);
-    float contourAmp = (flatOceanActive && h <= 0.0) ? 0.0 : gln(h / stepH) * 0.34;
+    float contourZoom = 1.0 - 0.65 * smoothstep(200.0, 1100.0, uCamDist);
+    float contourAmp = (flatOceanActive && h <= 0.0) ? 0.0 : gln(h / stepH) * 0.34 * contourZoom;
     col = mix(col, col * 0.56, contourAmp);
     if (h > 0.0 && h < 450.0) {
-      col = mix(col, vec3(0.70, 0.98, 0.82), ln(h, 1.3) * 0.45);
+      col = mix(col, vec3(0.70, 0.98, 0.82), ln(h, 1.3) * 0.45 * (0.45 + 0.55 * contourZoom));
     }
   }
 
-  if (uSnow > 0.5 && uMode < 0.5 && !undersideFace) {
+  if (uSnow > 0.5 && (uMode < 0.5 || uMode > 6.5) && !undersideFace) {
     float T = tempC(lat, lonD, h);
     float nz = fract(sin(dot(floor(vUv * uN * 0.5), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
     float antarcticMask = smoothstep(-60.0, -64.0, lat);
@@ -373,24 +377,59 @@ void main() {
   float la = radians(lat);
   float lo = radians(lonD);
   float sa = sin(la) * sin(uSun.x) + cos(la) * cos(uSun.x) * cos(lo - uSun.y);
+  float solDeg = degrees(asin(clamp(sa, -1.0, 1.0)));
   float ma = sin(la) * sin(uMoon.x) + cos(la) * cos(uMoon.x) * cos(lo - uMoon.y);
+  bool isTwilightMode = uMode > 6.5;
   vec3 tint = vec3(1.0);
-  if (uDN > 0.5) {
-    float day = smoothstep(-0.12, 0.10, sa);
-    float night = 0.2 + 0.22 * uMoonK * smoothstep(0.0, 0.5, ma);
-    tint = mix(vec3(0.50, 0.62, 1.00) * night * 1.3, vec3(1.00, 0.97, 0.90), day);
+  if (uDN > 0.5 || isTwilightMode) {
+    if (isTwilightMode) {
+      float night = 0.032 + 0.085 * uMoonK * smoothstep(0.0, 0.5, ma);
+      vec3 nightCol = vec3(0.14, 0.24, 0.52) * night;
+      vec3 astroTwi = vec3(0.08, 0.14, 0.34);
+      vec3 nautTwi = vec3(0.22, 0.32, 0.66);
+      vec3 civTwi = vec3(0.78, 0.34, 0.38);
+      vec3 goldHor = vec3(1.06, 0.64, 0.28);
+      vec3 dayLight = vec3(0.92, 0.90, 0.86);
+
+      tint = mix(nightCol, astroTwi, smoothstep(-18.5, -12.0, solDeg));
+      tint = mix(tint, nautTwi, smoothstep(-12.0, -6.0, solDeg));
+      tint = mix(tint, civTwi, smoothstep(-6.0, -1.2, solDeg));
+      tint = mix(tint, goldHor, smoothstep(-1.2, 3.0, solDeg));
+      tint = mix(tint, dayLight, smoothstep(3.0, 12.0, solDeg));
+
+      // Warm horizon Dämmerung atmospheric scatter directly over surface
+      float damGlow = exp(-pow((solDeg + 2.2) / 5.5, 2.0));
+      col += vec3(0.32, 0.11, 0.05) * damGlow;
+    } else {
+      float day = smoothstep(-0.12, 0.10, sa);
+      float night = 0.2 + 0.22 * uMoonK * smoothstep(0.0, 0.5, ma);
+      tint = mix(vec3(0.50, 0.62, 1.00) * night * 1.3, vec3(1.00, 0.97, 0.90), day);
+      col += vec3(0.22, 0.08, 0.00) * smoothstep(-0.02, 0.10, sa) * (1.0 - smoothstep(0.10, 0.30, sa));
+    }
     if (undersideFace || (uMode > 3.5 && uMode < 4.5)) {
       tint = max(tint, vec3(0.72));
     }
-    col += vec3(0.22, 0.08, 0.00) * smoothstep(-0.02, 0.10, sa) * (1.0 - smoothstep(0.10, 0.30, sa));
   }
   col *= relief * tint;
 
+  if (uTermLine > 0.5) {
+    float fwSol = max(fwidth(solDeg), 0.12);
+    float term0 = 1.0 - smoothstep(0.0, 1.65 * fwSol, abs(solDeg));
+    float civLine = 1.0 - smoothstep(0.0, 1.3 * fwSol, abs(solDeg + 6.0));
+    float nautLine = 1.0 - smoothstep(0.0, 1.3 * fwSol, abs(solDeg + 12.0));
+    float astroLine = 1.0 - smoothstep(0.0, 1.3 * fwSol, abs(solDeg + 18.0));
+    col = mix(col, vec3(0.36, 0.45, 0.85), astroLine * (isTwilightMode ? 0.45 : 0.25));
+    col = mix(col, vec3(0.38, 0.62, 1.00), nautLine * (isTwilightMode ? 0.55 : 0.32));
+    col = mix(col, vec3(0.98, 0.50, 0.24), civLine * (isTwilightMode ? 0.72 : 0.44));
+    col = mix(col, vec3(1.00, 0.88, 0.34), term0 * 0.94);
+  }
+
   if (uGrat > 0.5) {
-    float g = max(gln(lat / 15.0), gln(lonD / 15.0)) * 0.3;
+    float gratFade = 1.0 - 0.55 * smoothstep(260.0, 1400.0, uCamDist);
+    float g = max(gln(lat / 15.0), gln(lonD / 15.0)) * 0.28 * gratFade;
     col = mix(col, vec3(0.75, 0.92, 1.00), g);
-    col = mix(col, vec3(1.00, 0.70, 0.20), ln(lat, 1.5) * 0.8);
-    col = mix(col, vec3(1.00, 0.90, 0.30), max(ln(lat - 23.44, 1.3), ln(lat + 23.44, 1.3)) * 0.7);
+    col = mix(col, vec3(1.00, 0.70, 0.20), ln(lat, 1.45) * 0.75);
+    col = mix(col, vec3(1.00, 0.90, 0.30), max(ln(lat - 23.44, 1.25), ln(lat + 23.44, 1.25)) * 0.65);
   }
 
   gl_FragColor = vec4(col, 1.0);
@@ -470,6 +509,7 @@ export class EarthEngine {
     uMoonK: { value: number };
     uGrat: { value: number };
     uDN: { value: number };
+    uTermLine: { value: number };
     uMode: { value: number };
     uLOS: { value: number };
     uObsAlt: { value: number };
@@ -483,6 +523,7 @@ export class EarthEngine {
     uHistAlpha: { value: number };
     uWireColor: { value: THREE.Color };
     uUnderside: { value: number };
+    uCamDist: { value: number };
   };
 
   private terrainMat: THREE.ShaderMaterial;
@@ -574,6 +615,7 @@ export class EarthEngine {
     uUp: { value: THREE.Vector3 };
     uDayFactor: { value: number };
     uOpacity: { value: number };
+    uTwilight: { value: number };
   };
   private sceneFog: THREE.FogExp2;
   private wxLabelEls: Map<string, HTMLDivElement> = new Map();
@@ -657,12 +699,14 @@ export class EarthEngine {
     flatOceans: false,
     graticule: true,
     dayNight: true,
+    terminatorLine: false,
     sunMoon: true,
     peakLabels: true,
     cityLabels: true,
     trenchLabels: true,
     lidarLabels: true,
     geoLabels: true,
+    autoCullZoomLabels: true,
     magLines: false,
     magDots: true,
     magRings: true,
@@ -686,14 +730,24 @@ export class EarthEngine {
     wireframe: true,
     navRig: true,
   };
+  private autoMeshLod = true;
+  private lastAutoLodMs = 0;
 
   private keys: Record<string, boolean> = {};
   private pointerDownPos: [number, number] | null = null;
   private lastPointerPos: [number, number] | null = null;
+  private activeTouches: Map<number, { x: number; y: number }> = new Map();
+  private prevPinchDist: number | null = null;
+  private prevPinchMid: [number, number] | null = null;
+  private hadMultiTouch = false;
+  private lookYawVel = 0;
+  private lookPitchVel = 0;
+  private touchMoveStep: { f: number; sd: number } = { f: 0, sd: 0 };
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
   private invMatrix = new THREE.Matrix4();
 
+  private pointWeatherEnabled = false;
   private obsWeather: ObsWeatherInfo = {
     status: 'idle',
     placeName: 'Mt. Everest',
@@ -706,7 +760,7 @@ export class EarthEngine {
     windDirDeg: null,
     cloudTotalPct: null,
     wmoCode: null,
-    wmoLabel: 'Loading weather…',
+    wmoLabel: 'Weather off',
     precipKind: 'none',
   };
   private obsWeatherCache: Map<string, ObsWeatherInfo> = new Map();
@@ -763,6 +817,7 @@ export class EarthEngine {
       uUp: { value: new THREE.Vector3(0, 1, 0) },
       uDayFactor: { value: 0.85 },
       uOpacity: { value: 0 },
+      uTwilight: { value: 0 },
     };
     const skyMat = new THREE.ShaderMaterial({
       uniforms: this.skyUniforms,
@@ -780,22 +835,22 @@ export class EarthEngine {
       `,
       fragmentShader: `
         uniform vec3 uSunDir, uUp;
-        uniform float uDayFactor, uOpacity;
+        uniform float uDayFactor, uOpacity, uTwilight;
         varying vec3 vWorldDir;
         void main() {
           if (uOpacity < 0.01) discard;
           vec3 d = normalize(vWorldDir);
           float h = dot(d, normalize(uUp));
-          float horizBand = exp(-max(h, 0.0) * 5.2);
+          float horizBand = exp(-max(h, 0.0) * (uTwilight > 0.5 ? 4.3 : 5.2));
           float belowFade = smoothstep(-0.32, 0.04, h);
 
-          // Day / Golden Twilight / Night sky palette
+          // Day / Golden-Crimson Dämmerung / Deep Night sky palette
           vec3 dayZenith = vec3(0.08, 0.28, 0.62);
           vec3 dayHorizon = vec3(0.56, 0.78, 0.96);
-          vec3 twiZenith = vec3(0.09, 0.14, 0.34);
-          vec3 twiHorizon = vec3(0.88, 0.48, 0.24);
-          vec3 nightZenith = vec3(0.015, 0.025, 0.065);
-          vec3 nightHorizon = vec3(0.06, 0.11, 0.22);
+          vec3 twiZenith = uTwilight > 0.5 ? vec3(0.05, 0.09, 0.28) : vec3(0.09, 0.14, 0.34);
+          vec3 twiHorizon = uTwilight > 0.5 ? vec3(0.98, 0.42, 0.16) : vec3(0.88, 0.48, 0.24);
+          vec3 nightZenith = uTwilight > 0.5 ? vec3(0.005, 0.009, 0.025) : vec3(0.015, 0.025, 0.065);
+          vec3 nightHorizon = uTwilight > 0.5 ? vec3(0.025, 0.048, 0.115) : vec3(0.06, 0.11, 0.22);
 
           float tDay = smoothstep(0.32, 0.85, uDayFactor);
           float tTwi = smoothstep(0.02, 0.38, uDayFactor) * (1.0 - smoothstep(0.42, 0.82, uDayFactor));
@@ -806,12 +861,14 @@ export class EarthEngine {
           hor = mix(hor, twiHorizon, tTwi);
 
           vec3 col = mix(zen, hor, horizBand);
-          // Warm solar forward-scatter glow in sky direction
+          // Warm solar forward-scatter glow in Dämmerung direction
           float sunDot = max(0.0, dot(d, normalize(uSunDir)));
-          col += vec3(1.0, 0.72, 0.38) * pow(sunDot, 10.0) * (0.28 + 0.55 * tTwi);
+          col += vec3(1.0, 0.66, 0.30) * pow(sunDot, 8.0) * (0.28 + (uTwilight > 0.5 ? 0.72 : 0.55) * tTwi);
           col += vec3(1.0, 0.92, 0.76) * pow(sunDot, 64.0) * (0.45 * tDay + 0.4 * tTwi);
 
-          gl_FragColor = vec4(col, uOpacity * belowFade);
+          // Let night stars shine through zenith in dark night / twilight mode
+          float nightSkyAlpha = mix(uTwilight > 0.5 ? 0.68 : 0.82, 1.0, max(tDay, horizBand * 0.85));
+          gl_FragColor = vec4(col, uOpacity * belowFade * nightSkyAlpha);
         }
       `,
     });
@@ -833,13 +890,20 @@ export class EarthEngine {
     this.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.4, 100000);
     this.camera.position.set(0, 1250, 1450);
 
+    this.renderer.domElement.style.touchAction = 'none';
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.maxPolarAngle = Math.PI;
     this.controls.minDistance = 8;
     this.controls.maxDistance = 90000;
+    this.controls.rotateSpeed = 0.78;
+    this.controls.panSpeed = 0.92;
     this.controls.zoomSpeed = 1.25;
+    this.controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.08;
+    this.controls.dampingFactor = 0.085;
     this.controls.update();
 
     this.disk = new THREE.Group();
@@ -860,6 +924,7 @@ export class EarthEngine {
       uMoonK: { value: 0.5 },
       uGrat: { value: 1 },
       uDN: { value: 1 },
+      uTermLine: { value: 0 },
       uMode: { value: 0 },
       uLOS: { value: 0 },
       uObsAlt: { value: 0 },
@@ -873,6 +938,7 @@ export class EarthEngine {
       uHistAlpha: { value: 0 },
       uWireColor: { value: new THREE.Color(DEFAULT_WIREFRAME_COLOR) },
       uUnderside: { value: 0 },
+      uCamDist: { value: 1900 },
     };
 
     this.terrainMat = new THREE.ShaderMaterial({
@@ -887,11 +953,13 @@ export class EarthEngine {
       fragmentShader: `
         precision highp float;
         uniform vec3 uWireColor;
-        uniform float uUnderside;
+        uniform float uUnderside, uCamDist, uN;
         varying vec2 vUv;
         varying float vH;
         void main() {
           if (length((vUv - 0.5) * 2.0) > 1.0) discard;
+          float meshDen = clamp(768.0 / max(uN, 512.0), 0.30, 1.0);
+          float zoomThin = 1.0 - 0.78 * smoothstep(140.0, 950.0, uCamDist);
           if (uUnderside > 0.5 || !gl_FrontFacing) {
             if (vH <= 0.0) {
               float d = -vH;
@@ -899,14 +967,14 @@ export class EarthEngine {
               meshCol = mix(meshCol, vec3(0.16, 0.54, 0.94), smoothstep(0.0, 1200.0, d));
               meshCol = mix(meshCol, vec3(0.05, 0.22, 0.68), smoothstep(1200.0, 4800.0, d));
               meshCol = mix(meshCol, vec3(0.015, 0.06, 0.32), smoothstep(4800.0, 10500.0, d));
-              float alpha = mix(0.42, 0.78, smoothstep(0.0, 9500.0, d));
+              float alpha = mix(0.38, 0.74, smoothstep(0.0, 9500.0, d)) * meshDen * (1.0 - 0.44 * smoothstep(260.0, 1400.0, uCamDist));
               gl_FragColor = vec4(meshCol, alpha);
             } else {
-              gl_FragColor = vec4(0.32, 0.44, 0.60, 0.20);
+              gl_FragColor = vec4(0.32, 0.44, 0.60, 0.18 * meshDen * zoomThin);
             }
             return;
           }
-          gl_FragColor = vec4(uWireColor, 0.24);
+          gl_FragColor = vec4(uWireColor, 0.22 * meshDen * zoomThin);
         }
       `,
       wireframe: true,
@@ -922,7 +990,7 @@ export class EarthEngine {
     this.disk.add(this.rim);
 
     this.water = new THREE.Mesh(
-      new THREE.PlaneGeometry(PLANE_W, PLANE_W, 192, 192),
+      new THREE.PlaneGeometry(PLANE_W, PLANE_W, 320, 320),
       new THREE.ShaderMaterial({
         uniforms: { uK: this.uniforms.uK, uYoff: this.uniforms.uYoff },
         transparent: true,
@@ -1278,18 +1346,63 @@ export class EarthEngine {
     this.controls.addEventListener('start', onControlStart);
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button === 0 || e.pointerType === 'touch') {
+      if (e.pointerType === 'touch') {
+        this.lookYawVel = 0;
+        this.lookPitchVel = 0;
+        this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.activeTouches.size === 1) {
+          this.hadMultiTouch = false;
+          this.pointerDownPos = [e.clientX, e.clientY];
+          this.lastPointerPos = [e.clientX, e.clientY];
+          this.prevPinchDist = null;
+          this.prevPinchMid = null;
+        } else {
+          this.hadMultiTouch = true;
+          this.pointerDownPos = null;
+          this.lastPointerPos = null;
+          const pts = Array.from(this.activeTouches.values());
+          this.prevPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          this.prevPinchMid = [(pts[0].x + pts[1].x) * 0.5, (pts[0].y + pts[1].y) * 0.5];
+        }
+        return;
+      }
+      if (e.button === 0) {
+        this.lookYawVel = 0;
+        this.lookPitchVel = 0;
         this.pointerDownPos = [e.clientX, e.clientY];
         this.lastPointerPos = [e.clientX, e.clientY];
       }
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      this.lastPointerPos = null;
-      if (e.button !== 0 || this.eyeView || !this.pointerDownPos) return;
+      if (e.pointerType === 'touch') {
+        this.activeTouches.delete(e.pointerId);
+        if (this.activeTouches.size < 2) {
+          this.prevPinchDist = null;
+          this.prevPinchMid = null;
+        }
+        if (this.activeTouches.size === 1) {
+          const rem = Array.from(this.activeTouches.values())[0];
+          this.lastPointerPos = [rem.x, rem.y];
+          return;
+        }
+        this.lastPointerPos = null;
+        if (this.hadMultiTouch) {
+          this.pointerDownPos = null;
+          return;
+        }
+      } else {
+        this.lastPointerPos = null;
+        if (e.button !== 0) return;
+      }
+      if (this.eyeView || !this.pointerDownPos) {
+        this.pointerDownPos = null;
+        return;
+      }
       const dist = Math.hypot(e.clientX - this.pointerDownPos[0], e.clientY - this.pointerDownPos[1]);
       this.pointerDownPos = null;
-      if (dist > 4) return;
+      const tapThreshold = e.pointerType === 'touch' ? 12 : 4;
+      if (dist > tapThreshold) return;
 
       // Check 3D Disaster symbols first when active
       if (this.layers.disasters) {
@@ -1358,7 +1471,103 @@ export class EarthEngine {
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      const dragging = (e.buttons & 1) !== 0 || (e.pointerType === 'touch' && this.lastPointerPos !== null);
+      if (e.pointerType === 'touch') {
+        const prevTouch = this.activeTouches.get(e.pointerId);
+        if (!prevTouch) return;
+        const dx = e.clientX - prevTouch.x;
+        const dy = e.clientY - prevTouch.y;
+        this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        const inFlight = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView;
+        const inBow = this.yachtSystem.getStateSnapshot().bowView;
+        const inIss = this.issSystem.getSnapshot(this.simT).cockpitView;
+        const firstPerson = this.eyeView || this.localGroundState.active || inFlight || inBow || inIss;
+
+        // 2-finger pinch zoom & 2-finger walk/elevation glide when OrbitControls is off
+        if (this.activeTouches.size >= 2) {
+          if (!firstPerson) return;
+          const pts = Array.from(this.activeTouches.values());
+          const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          const mid: [number, number] = [(pts[0].x + pts[1].x) * 0.5, (pts[0].y + pts[1].y) * 0.5];
+
+          if (this.prevPinchDist !== null && dist > 10 && this.prevPinchDist > 10) {
+            const zoomDelta = this.prevPinchDist - dist;
+            if (this.localGroundState.active) {
+              this.camera.fov = THREE.MathUtils.clamp(this.camera.fov + zoomDelta * 0.14, 26, 76);
+              this.camera.updateProjectionMatrix();
+            } else if (this.eyeView) {
+              if (zoomDelta > 0) {
+                if (this.camera.fov < 68) {
+                  this.camera.fov = THREE.MathUtils.clamp(this.camera.fov + zoomDelta * 0.14, 22, 68);
+                  this.camera.updateProjectionMatrix();
+                } else {
+                  this.eyeZoom += zoomDelta * 0.55;
+                  if (this.eyeZoom > 190) this.toggleEyeView(false, true);
+                }
+              } else {
+                if (this.eyeZoom > 28) {
+                  this.eyeZoom = Math.max(0, this.eyeZoom + zoomDelta * 0.55);
+                } else {
+                  this.camera.fov = THREE.MathUtils.clamp(this.camera.fov + zoomDelta * 0.14, 22, 68);
+                  this.camera.updateProjectionMatrix();
+                }
+              }
+            } else {
+              this.camera.fov = THREE.MathUtils.clamp(this.camera.fov + zoomDelta * 0.14, 28, 86);
+              this.camera.updateProjectionMatrix();
+            }
+          }
+
+          // 2-finger slide moves observer forward/back/sideways smoothly in Lighthouse & Ground HD
+          if (this.prevPinchMid !== null && (this.eyeView || this.localGroundState.active)) {
+            const mdx = mid[0] - this.prevPinchMid[0];
+            const mdy = mid[1] - this.prevPinchMid[1];
+            this.touchMoveStep.f += mdy * 0.032;
+            this.touchMoveStep.sd -= mdx * 0.032;
+          }
+
+          this.prevPinchDist = dist;
+          this.prevPinchMid = mid;
+          return;
+        }
+
+        if (!firstPerson) return;
+
+        // Direct natural touch-drag look: world tracks the finger horizontally & vertically
+        const touchLookGain = Math.max(0.0024, (this.camera.fov / 62) * 0.0038);
+        if (this.eyeView || this.localGroundState.active) {
+          const dYaw = -dx * touchLookGain;
+          const dPitch = dy * touchLookGain;
+          this.yaw += dYaw;
+          this.pitch = THREE.MathUtils.clamp(this.pitch + dPitch, -1.42, 1.25);
+          this.lookYawVel = dYaw * 16;
+          this.lookPitchVel = dPitch * 16;
+        } else if (inFlight) {
+          const dYaw = -dx * touchLookGain;
+          const dPitch = dy * touchLookGain;
+          this.cockpitYaw = THREE.MathUtils.clamp(this.cockpitYaw + dYaw, -1.65, 1.65);
+          this.cockpitPitch = THREE.MathUtils.clamp(this.cockpitPitch + dPitch, -1.25, 0.72);
+          this.lookYawVel = dYaw * 14;
+          this.lookPitchVel = dPitch * 14;
+        } else if (inBow) {
+          const dYaw = -dx * touchLookGain;
+          const dPitch = dy * touchLookGain;
+          this.bowYaw = THREE.MathUtils.clamp(this.bowYaw + dYaw, -1.85, 1.85);
+          this.bowPitch = THREE.MathUtils.clamp(this.bowPitch + dPitch, -0.75, 0.75);
+          this.lookYawVel = dYaw * 14;
+          this.lookPitchVel = dPitch * 14;
+        } else if (inIss) {
+          const dYaw = -dx * touchLookGain;
+          const dPitch = dy * touchLookGain;
+          this.issYaw += dYaw;
+          this.issPitch = THREE.MathUtils.clamp(this.issPitch + dPitch, -1.48, 0.25);
+          this.lookYawVel = dYaw * 14;
+          this.lookPitchVel = dPitch * 14;
+        }
+        return;
+      }
+
+      const dragging = (e.buttons & 1) !== 0;
       if (!dragging) {
         this.lastPointerPos = null;
         return;
@@ -1487,6 +1696,7 @@ export class EarthEngine {
 
     dom.addEventListener('pointerdown', onPointerDown);
     dom.addEventListener('pointerup', onPointerUp);
+    dom.addEventListener('pointercancel', onPointerUp);
     dom.addEventListener('contextmenu', onContextMenu);
     dom.addEventListener('pointermove', onPointerMove);
     dom.addEventListener('wheel', onWheel, { passive: true });
@@ -1502,6 +1712,7 @@ export class EarthEngine {
       this.controls.removeEventListener('start', onControlStart);
       dom.removeEventListener('pointerdown', onPointerDown);
       dom.removeEventListener('pointerup', onPointerUp);
+      dom.removeEventListener('pointercancel', onPointerUp);
       dom.removeEventListener('contextmenu', onContextMenu);
       dom.removeEventListener('pointermove', onPointerMove);
       dom.removeEventListener('wheel', onWheel);
@@ -1572,6 +1783,7 @@ export class EarthEngine {
       if (!this.isSoftwareGl) {
         this.renderer.compile(this.scene, this.camera);
       }
+      this.lastAutoLodMs = performance.now();
       this.emitSnapshot();
       this.startLoop();
     } catch (err) {
@@ -1757,7 +1969,8 @@ export class EarthEngine {
   }
 
   public buildTerrain(detail: number) {
-    this.buildHeights(detail);
+    const safeDetail = Math.max(512, detail);
+    this.buildHeights(safeDetail);
     if (this.mesh && this.wire) {
       this.disk.remove(this.mesh, this.wire);
       this.mesh.geometry.dispose();
@@ -1774,10 +1987,11 @@ export class EarthEngine {
 
     const geo = new THREE.PlaneGeometry(PLANE_W, PLANE_W, this.N - 1, this.N - 1);
 
-    // Build disk-clipped wireframe index buffer so corners outside Antarctica circle never render
+    // Build disk-clipped wireframe index buffer using pre-allocated Uint32Array to avoid GC stalls at high LOD
     const srcPos = geo.attributes.position as THREE.BufferAttribute;
     const srcIdx = geo.getIndex()!;
-    const wireIdx: number[] = [];
+    const wireIdx = new Uint32Array(srcIdx.count);
+    let wi = 0;
     const maxR = DISK_RAD * 1.001;
     for (let k = 0; k < srcIdx.count; k += 3) {
       const ia = srcIdx.getX(k);
@@ -1787,13 +2001,15 @@ export class EarthEngine {
       const rb = Math.hypot(srcPos.getX(ib), srcPos.getY(ib));
       const rc = Math.hypot(srcPos.getX(ic), srcPos.getY(ic));
       if (ra <= maxR && rb <= maxR && rc <= maxR) {
-        wireIdx.push(ia, ib, ic);
+        wireIdx[wi++] = ia;
+        wireIdx[wi++] = ib;
+        wireIdx[wi++] = ic;
       }
     }
     const wireGeo = new THREE.BufferGeometry();
     wireGeo.setAttribute('position', srcPos);
     wireGeo.setAttribute('uv', geo.attributes.uv);
-    wireGeo.setIndex(wireIdx);
+    wireGeo.setIndex(new THREE.BufferAttribute(wireIdx.subarray(0, wi), 1));
 
     this.mesh = new THREE.Mesh(geo, this.terrainMat);
     this.wire = new THREE.Mesh(wireGeo, this.wireMat);
@@ -1803,7 +2019,9 @@ export class EarthEngine {
       this.disk.add(m);
     }
     this.wire.visible = this.layers.wireframe;
-    this.buildMinimapCanvas();
+    if (!this.minimapCanvas) {
+      this.buildMinimapCanvas();
+    }
     this.invalidateHistoryTextures();
     this.syncHistoryOverlay();
     this.bathymetryFlow.rebuildDepths((lon, lat) => this.hAt(lon, lat));
@@ -1993,6 +2211,25 @@ export class EarthEngine {
     }
     const g = this.obsGeo();
     const placeName = explicitPlaceName ?? this.resolveLocationLabel(g.lat, g.lon, this.obs.ground);
+    if (!this.pointWeatherEnabled && !this.layers.weatherClouds && this.mode !== 'weather') {
+      this.obsWeather = {
+        ...this.obsWeather,
+        status: 'idle',
+        placeName,
+        lat: g.lat,
+        lon: g.lon,
+        tempC: null,
+        humidityPct: null,
+        pressureHpa: null,
+        windKmh: null,
+        windDirDeg: null,
+        cloudTotalPct: null,
+        wmoCode: null,
+        wmoLabel: 'Weather off',
+        precipKind: 'none',
+      };
+      return;
+    }
     const cacheKey = `${g.lat.toFixed(1)},${g.lon.toFixed(1)}`;
     const cached = this.obsWeatherCache.get(cacheKey);
     if (cached) {
@@ -2004,6 +2241,7 @@ export class EarthEngine {
     } else {
       this.obsWeatherDebounceTimer = window.setTimeout(() => {
         this.obsWeatherDebounceTimer = null;
+        if (!this.pointWeatherEnabled && !this.layers.weatherClouds && this.mode !== 'weather') return;
         const gNow = this.obsGeo();
         const nameNow = this.resolveLocationLabel(gNow.lat, gNow.lon, this.obs.ground);
         void this.fetchObserverWeather(nameNow, gNow.lat, gNow.lon);
@@ -2380,10 +2618,17 @@ export class EarthEngine {
                 ? 4
                 : mode === 'reliefSlope'
                   ? 5
-                  : 6;
+                  : mode === 'twilight'
+                    ? 7
+                    : 6;
     this.uniforms.uMode.value = modeIdx;
     this.uniforms.uLOS.value = mode === 'sight' ? 1 : 0;
     this.magSystem.uniforms.uIsolated.value = mode === 'magneticOnly' ? 1 : 0;
+
+    if (mode === 'twilight') {
+      this.layers.dayNight = true;
+      this.uniforms.uDN.value = 1;
+    }
 
     if (mode === 'magneticOnly') {
       this.layers.magDots = true;
@@ -2448,9 +2693,11 @@ export class EarthEngine {
     }
 
     if (mode === 'weather') {
+      this.pointWeatherEnabled = true;
       this.layers.weatherClouds = true;
       this.weatherSystem.setVisible(true);
       this.animateFlipTo(0);
+      this.scheduleObserverWeather(true);
     }
 
     if (mode === 'bathymetry') {
@@ -2852,6 +3099,100 @@ export class EarthEngine {
     this.emitSnapshot();
   }
 
+  /* ---------- Tilted ISS-Altitude Route & Network Overview ---------- */
+  public focusIssOverview(subject: 'flights' | 'yachts' | 'iss' | 'cables' | 'weather' | 'disasters') {
+    if (this.localGroundState.active) this.exitLocalGroundExplorer();
+    if (this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat)).cockpitView) {
+      this.flightSystem.setCockpitView(false);
+    }
+    if (this.yachtSystem.getStateSnapshot().bowView) {
+      this.yachtSystem.setBowView(false);
+    }
+    if (this.issSystem.getSnapshot(this.simT).cockpitView) {
+      this.issSystem.setCockpitView(false);
+    }
+    if (this.eyeView) this.toggleEyeView(false, true);
+    this.stopRide();
+    this.camera.up.set(0, 1, 0);
+    this.camera.fov = 50;
+    this.camera.updateProjectionMatrix();
+    this.controls.enabled = true;
+    this.animateFlipTo(0);
+
+    let tgt = new THREE.Vector3(0, 0, 0);
+    let camPos = this.gTarget ? new THREE.Vector3(0, 620, 880) : new THREE.Vector3(0, 960, 1280);
+
+    if (subject === 'flights') {
+      this.layers.flightRoutes = true;
+      this.flightSystem.setVisible(true);
+      const fSnap = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat));
+      const route = COMMERCIAL_FLIGHTS.find((r) => r.id === fSnap.activeRouteId) ?? COMMERCIAL_FLIGHTS[0];
+      const centroid = new THREE.Vector3();
+      for (const stop of route.stops) {
+        const s = ((90 - stop.lat) / 180) * DISK_RAD;
+        centroid.add(morphPos(s, stop.lon, 0, this.gK, this.gY));
+      }
+      if (route.stops.length > 0) centroid.divideScalar(route.stops.length);
+      if (this.gTarget) {
+        const dir = centroid.lengthSq() > 1e-2 ? centroid.clone().normalize() : new THREE.Vector3(0, 0.5, 1).normalize();
+        const side = new THREE.Vector3(0, 1, 0).cross(dir);
+        if (side.lengthSq() < 0.01) side.set(1, 0, 0);
+        side.normalize();
+        camPos = dir.clone().multiplyScalar(840).addScaledVector(side, 180).add(new THREE.Vector3(0, 220, 0));
+        tgt = new THREE.Vector3(0, 0, 0);
+      } else {
+        tgt = centroid.multiplyScalar(0.45);
+        camPos = new THREE.Vector3(tgt.x * 0.55 + 160, 920, tgt.z * 0.55 + 1140);
+      }
+      this.activePresetLabel = `ISS Route Overview · ${route.code}`;
+    } else if (subject === 'yachts') {
+      this.layers.yachtRoutes = true;
+      this.yachtSystem.setVisible(true);
+      this.syncYachtFlatOceans(true);
+      const ySnap = this.yachtSystem.getStateSnapshot();
+      const route = WORLD_RECORD_YACHTS.find((r) => r.id === ySnap.activeRouteId) ?? WORLD_RECORD_YACHTS[0];
+      const centroid = new THREE.Vector3();
+      for (const p of route.ports) {
+        const s = ((90 - p.lat) / 180) * DISK_RAD;
+        centroid.add(morphPos(s, p.lon, 0, this.gK, this.gY));
+      }
+      if (route.ports.length > 0) centroid.divideScalar(route.ports.length);
+      if (this.gTarget) {
+        const dir = centroid.lengthSq() > 1e-2 ? centroid.clone().normalize() : new THREE.Vector3(0, -0.3, 1).normalize();
+        camPos = dir.clone().multiplyScalar(860).add(new THREE.Vector3(0, 260, 0));
+        tgt = new THREE.Vector3(0, 0, 0);
+      } else {
+        tgt = centroid.multiplyScalar(0.3);
+        camPos = new THREE.Vector3(tgt.x * 0.4, 960, tgt.z * 0.4 + 1240);
+      }
+      this.activePresetLabel = `ISS Voyage Overview · ${route.code}`;
+    } else if (subject === 'iss') {
+      this.layers.issOrbit = true;
+      this.issSystem.setActive(true);
+      camPos = this.gTarget ? new THREE.Vector3(0, 620, 900) : new THREE.Vector3(0, 980, 1280);
+      this.activePresetLabel = 'ISS Orbital Track Overview';
+    } else if (subject === 'cables') {
+      this.layers.subseaCables = true;
+      this.cableSystem.setVisible(true);
+      this.cableSystem.setOptions({ seabedMode: true });
+      camPos = this.gTarget ? new THREE.Vector3(0, 620, 900) : new THREE.Vector3(0, 980, 1280);
+      this.activePresetLabel = 'ISS Subsea Cable Network Overview';
+    } else if (subject === 'weather') {
+      this.layers.weatherClouds = true;
+      this.weatherSystem.setVisible(true);
+      camPos = this.gTarget ? new THREE.Vector3(0, 620, 900) : new THREE.Vector3(0, 960, 1260);
+      this.activePresetLabel = 'ISS Global Weather Overview';
+    } else if (subject === 'disasters') {
+      this.layers.disasters = true;
+      this.disasterSystem.setVisible(true);
+      camPos = this.gTarget ? new THREE.Vector3(0, 560, 860) : new THREE.Vector3(0, 960, 1260);
+      this.activePresetLabel = 'ISS Tectonic & Volcanoes Overview';
+    }
+
+    this.goal = { pos: camPos, tgt, n: 0 };
+    this.emitSnapshot();
+  }
+
   /* ---------- WASD Target (Lighthouse NPC vs Minimal Map Panning) ---------- */
   public setWasdTarget(target: WasdTarget) {
     this.wasdTarget = target;
@@ -2979,9 +3320,47 @@ export class EarthEngine {
   }
 
   /* ---------- Live Weather & 3D Clouds ---------- */
+  public togglePointWeather(force?: boolean) {
+    const next = force !== undefined ? force : !this.pointWeatherEnabled;
+    this.pointWeatherEnabled = next;
+    if (next) {
+      this.scheduleObserverWeather(true);
+    } else {
+      if (this.obsWeatherDebounceTimer !== null) {
+        window.clearTimeout(this.obsWeatherDebounceTimer);
+        this.obsWeatherDebounceTimer = null;
+      }
+      this.obsWeatherReqSeq++;
+      const g = this.obsGeo();
+      const placeName = this.resolveLocationLabel(g.lat, g.lon, this.obs.ground);
+      this.obsWeather = {
+        status: 'idle',
+        placeName,
+        lat: g.lat,
+        lon: g.lon,
+        tempC: null,
+        humidityPct: null,
+        pressureHpa: null,
+        windKmh: null,
+        windDirDeg: null,
+        cloudTotalPct: null,
+        wmoCode: null,
+        wmoLabel: 'Weather off',
+        precipKind: 'none',
+      };
+      if (this.layers.weatherClouds) {
+        this.setLayer('weatherClouds', false);
+        return;
+      }
+    }
+    this.emitSnapshot();
+  }
+
   public refreshWeather() {
+    this.pointWeatherEnabled = true;
     this.layers.weatherClouds = true;
     this.weatherSystem.setVisible(true);
+    this.scheduleObserverWeather(true);
     void this.weatherSystem.refreshLiveWeather(true);
     this.emitSnapshot();
   }
@@ -3160,6 +3539,7 @@ export class EarthEngine {
     this.layers[key] = value;
     if (key === 'graticule') this.uniforms.uGrat.value = value ? 1 : 0;
     if (key === 'dayNight') this.uniforms.uDN.value = value ? 1 : 0;
+    if (key === 'terminatorLine') this.uniforms.uTermLine.value = value ? 1 : 0;
     if (key === 'faceted') this.uniforms.uFacet.value = value ? 1 : 0;
     if (key === 'wireframe' && this.wire) this.wire.visible = Boolean(value);
     if (key === 'seasonalSnow') this.uniforms.uSnow.value = value ? 1 : 0;
@@ -3172,6 +3552,10 @@ export class EarthEngine {
     }
     if (key === 'altitudeSlice') this.applyObserver();
     if (key === 'weatherClouds') {
+      if (value) {
+        this.pointWeatherEnabled = true;
+        this.scheduleObserverWeather(true);
+      }
       this.weatherSystem.setVisible(Boolean(value));
       if (!value && this.mode === 'weather') {
         this.setMode('terrain');
@@ -3245,9 +3629,73 @@ export class EarthEngine {
   }
 
   public setMeshDetail(detail: number) {
-    this.buildTerrain(detail);
+    this.autoMeshLod = false;
+    this.buildTerrain(Math.max(512, detail));
     this.applyObserver();
     this.emitSnapshot();
+  }
+
+  public setAutoMeshLod(enabled: boolean) {
+    this.autoMeshLod = enabled;
+    if (enabled) {
+      const dist = this.eyeView
+        ? this.eyeZoom
+        : this.camera.position.distanceTo(this.controls.target);
+      this.maybeUpdateAutoMeshLod(dist, true);
+    }
+    this.emitSnapshot();
+  }
+
+  private maybeUpdateAutoMeshLod(curCamDist: number, force = false) {
+    if (!this.loaded || !this.merc || !this.autoMeshLod) return;
+    const now = performance.now();
+    if (!force && now - this.lastAutoLodMs < 800) return;
+    if (!force && Math.abs(this.gm - this.gTarget) > 0.02) return;
+
+    const effDist = this.eyeView ? Math.min(180, this.eyeZoom + 40) : curCamDist;
+    const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth < 768;
+    let targetN = this.N;
+
+    if (this.isSoftwareGl) {
+      if (force) {
+        targetN = effDist < 900 ? 1024 : 512;
+      } else if (this.N < 1024 && effDist < 820) {
+        targetN = 1024;
+      } else if (this.N >= 1024 && effDist > 980) {
+        targetN = 512;
+      }
+    } else {
+      const highMax = isNarrowViewport ? 1536 : 2048;
+      const desired =
+        effDist < 220
+          ? highMax
+          : effDist < 540
+            ? 1536
+            : effDist < 1200
+              ? 1024
+              : 768;
+
+      if (force || this.N < 512) {
+        targetN = desired;
+      } else if (desired !== this.N) {
+        // Apply ~14% hysteresis band around thresholds so zoom hovering never churns rebuilds
+        const ok =
+          (desired === highMax && effDist < 200) ||
+          (desired === 1536 && effDist >= 245 && effDist < 500) ||
+          (desired === 1024 && effDist >= 585 && effDist < 1120) ||
+          (desired === 768 && effDist >= 1290);
+        if (ok) targetN = desired;
+      }
+    }
+
+    if (targetN !== this.N) {
+      this.lastAutoLodMs = now;
+      this.buildTerrain(targetN);
+      this.applyObserver();
+      this.emitSnapshot();
+    } else if (force) {
+      this.lastAutoLodMs = now;
+    }
   }
 
   private isUnderside(deg = this.flipDeg): boolean {
@@ -3894,8 +4342,8 @@ export class EarthEngine {
       this.activePresetLabel = '2nd Sun Caustic Dance (30d/s)';
     } else {
       this.layers.sunTrack = true;
-      this.setSpeed('31536000');
-      this.activePresetLabel = 'Multi-Year Solar & Lunar Drift (1y/s)';
+      this.setSpeed('34713360');
+      this.activePresetLabel = 'Multi-Year Solar & Lunar Drift (1.1y/s)';
     }
     this.emitSnapshot();
   }
@@ -3965,6 +4413,240 @@ export class EarthEngine {
   public rotateByDeg(deltaDeg: number) {
     const curDeg = this.getCamRotDeg();
     this.setDiskRotationDeg((((curDeg + deltaDeg) % 360) + 360) % 360);
+  }
+
+  public applySphereControl(
+    dx: number,
+    dy: number,
+    dz: number,
+    controlMode: SphereControlMode = 'auto',
+    speedMult = 1,
+    dtSec = 0.016
+  ) {
+    if (
+      Math.abs(dx) < 1e-4 &&
+      Math.abs(dy) < 1e-4 &&
+      Math.abs(dz) < 1e-4
+    ) {
+      return;
+    }
+
+    this.goal = null;
+    if (this.ride) this.stopRide();
+
+    const dt = THREE.MathUtils.clamp(dtSec, 0.004, 0.08);
+    const flightSnap = this.flightSystem.getStateSnapshot((lon, lat) => this.hAt(lon, lat));
+    const yachtSnap = this.yachtSystem.getStateSnapshot();
+    const issSnap = this.issSystem.getSnapshot(this.simT);
+    const inVehicleCam = flightSnap.cockpitView || yachtSnap.bowView || issSnap.cockpitView;
+
+    let resolved: 'move' | 'orbit' | 'look';
+    if (controlMode === 'auto') {
+      if (inVehicleCam) resolved = 'look';
+      else if (this.eyeView || this.localGroundState.active) resolved = 'move';
+      else resolved = 'orbit';
+    } else {
+      resolved = controlMode;
+    }
+
+    if (resolved === 'look') {
+      if (flightSnap.cockpitView) {
+        this.cockpitYaw = THREE.MathUtils.clamp(
+          this.cockpitYaw + dx * 1.85 * speedMult * dt,
+          -1.65,
+          1.65
+        );
+        this.cockpitPitch = THREE.MathUtils.clamp(
+          this.cockpitPitch + dy * 1.35 * speedMult * dt,
+          -1.25,
+          0.72
+        );
+        return;
+      }
+      if (yachtSnap.bowView) {
+        this.bowYaw = THREE.MathUtils.clamp(this.bowYaw + dx * 1.85 * speedMult * dt, -1.85, 1.85);
+        this.bowPitch = THREE.MathUtils.clamp(this.bowPitch + dy * 1.2 * speedMult * dt, -0.75, 0.75);
+        return;
+      }
+      if (issSnap.cockpitView) {
+        this.issYaw += dx * 1.85 * speedMult * dt;
+        this.issPitch = THREE.MathUtils.clamp(this.issPitch + dy * 1.35 * speedMult * dt, -1.48, 0.25);
+        return;
+      }
+      if (this.eyeView || this.localGroundState.active) {
+        this.yaw -= dx * 1.95 * speedMult * dt;
+        this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 1.45 * speedMult * dt, -1.42, 1.25);
+        if (Math.abs(dz) > 1e-4) {
+          if (this.localGroundState.active) {
+            this.localEyeAglM = THREE.MathUtils.clamp(
+              this.localEyeAglM + dz * 260 * speedMult * dt,
+              2,
+              1500
+            );
+          } else {
+            this.eyeZoom = THREE.MathUtils.clamp(
+              this.eyeZoom - dz * 115 * speedMult * dt,
+              0,
+              190
+            );
+          }
+        }
+        return;
+      }
+      resolved = 'orbit';
+    }
+
+    if (resolved === 'move') {
+      if (this.localGroundState.active) {
+        const stepU = (this.localEyeAglM < 25 ? 24 : 58) * speedMult * dt;
+        const fwdX = -Math.sin(this.yaw);
+        const fwdZ = -Math.cos(this.yaw);
+        const rtX = Math.cos(this.yaw);
+        const rtZ = -Math.sin(this.yaw);
+        this.localPosX = THREE.MathUtils.clamp(
+          this.localPosX + (fwdX * dy + rtX * dx) * stepU,
+          -86,
+          86
+        );
+        this.localPosZ = THREE.MathUtils.clamp(
+          this.localPosZ + (fwdZ * dy + rtZ * dx) * stepU,
+          -86,
+          86
+        );
+        const geo = this.localStage.localXZToLatLon(this.localPosX, this.localPosZ);
+        const [px, py] = lonLatToPlaneXY(geo.lon, geo.lat);
+        this.obs.u = THREE.MathUtils.clamp((px / DISK_RAD + 1) / 2, 0, 1);
+        this.obs.v = THREE.MathUtils.clamp((py / DISK_RAD + 1) / 2, 0, 1);
+        if (Math.abs(dz) > 1e-4) {
+          this.localEyeAglM = THREE.MathUtils.clamp(
+            this.localEyeAglM + dz * 280 * speedMult * dt,
+            2,
+            1800
+          );
+        }
+        this.emitSnapshot();
+        return;
+      }
+
+      if (this.eyeView || this.wasdTarget === 'lighthouse') {
+        const uvBase =
+          this.obs.agl <= 50 ? 0.08 : this.obs.agl <= 2500 ? 0.16 : 0.36;
+        const moveMag = Math.hypot(dx, dy);
+        if (moveMag > 1e-4) {
+          this.moveLighthouseAlongCamera(dy, dx, uvBase * moveMag * speedMult * dt);
+        }
+        if (Math.abs(dz) > 1e-4) {
+          const factor = 1 + Math.abs(dz) * 2.1 * speedMult * dt;
+          if (dz > 0) {
+            const nextAgl = this.obs.agl < 12 ? 12 : this.obs.agl * factor;
+            this.obs.agl = THREE.MathUtils.clamp(Math.round(nextAgl), 0, 400000);
+          } else {
+            const nextAgl = this.obs.agl / factor;
+            this.obs.agl = nextAgl < 8 ? 0 : Math.round(nextAgl);
+          }
+          this.obs.bonus = 0;
+          this.applyObserver();
+        }
+        this.emitSnapshot();
+        return;
+      }
+
+      // Orbit-mode ground panning + Z altitude/zoom
+      if (this.gm > 0.5) {
+        const off = this._v3.copy(this.camera.position).sub(this.controls.target);
+        this._sph.setFromVector3(off);
+        this._sph.theta -= dx * 1.7 * speedMult * dt;
+        this._sph.phi = THREE.MathUtils.clamp(
+          this._sph.phi - dy * 1.4 * speedMult * dt,
+          0.03,
+          Math.PI - 0.03
+        );
+        if (Math.abs(dz) > 1e-4) {
+          this._sph.radius = THREE.MathUtils.clamp(
+            this._sph.radius * Math.exp(-dz * 1.5 * speedMult * dt),
+            12,
+            6000
+          );
+        }
+        off.setFromSpherical(this._sph);
+        this.camera.position.copy(this.controls.target).add(off);
+      } else {
+        const dist = this.camera.position.distanceTo(this.controls.target);
+        this.camera.getWorldDirection(this._v3);
+        this._v3.y = 0;
+        if (this._v3.lengthSq() < 1e-4) {
+          this._v3.copy(this.camera.up).applyQuaternion(this.camera.quaternion);
+          this._v3.y = 0;
+        }
+        if (this._v3.lengthSq() < 1e-6) this._v3.set(0, 0, -1);
+        this._v3.normalize();
+        const rt = this._v3b.set(-this._v3.z, 0, this._v3.x);
+        const mv = this._v3c
+          .copy(this._v3)
+          .multiplyScalar(dy)
+          .addScaledVector(rt, dx)
+          .multiplyScalar(Math.max(dist, 30) * 1.45 * speedMult * dt);
+        this.camera.position.add(mv);
+        this.controls.target.add(mv);
+        if (Math.abs(dz) > 1e-4) {
+          const off = this._v3.copy(this.camera.position).sub(this.controls.target);
+          off.setLength(
+            THREE.MathUtils.clamp(
+              off.length() * Math.exp(-dz * 1.6 * speedMult * dt),
+              12,
+              6000
+            )
+          );
+          this.camera.position.copy(this.controls.target).add(off);
+        }
+      }
+      this.controls.update();
+      this.emitSnapshot();
+      return;
+    }
+
+    // resolved === 'orbit'
+    if (this.eyeView || this.localGroundState.active) {
+      this.yaw -= dx * 1.85 * speedMult * dt;
+      this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 1.4 * speedMult * dt, -1.42, 1.25);
+      if (Math.abs(dz) > 1e-4) {
+        if (this.localGroundState.active) {
+          this.localEyeAglM = THREE.MathUtils.clamp(
+            this.localEyeAglM + dz * 260 * speedMult * dt,
+            2,
+            1500
+          );
+        } else {
+          this.eyeZoom = THREE.MathUtils.clamp(
+            this.eyeZoom - dz * 115 * speedMult * dt,
+            0,
+            190
+          );
+        }
+      }
+      return;
+    }
+
+    const off = this._v3.copy(this.camera.position).sub(this.controls.target);
+    if (off.lengthSq() < 1e-4) off.set(0, 1000, 1);
+    this._sph.setFromVector3(off);
+    this._sph.theta -= dx * 1.95 * speedMult * dt;
+    this._sph.phi = THREE.MathUtils.clamp(
+      this._sph.phi - dy * 1.55 * speedMult * dt,
+      0.02,
+      Math.PI - 0.02
+    );
+    if (Math.abs(dz) > 1e-4) {
+      this._sph.radius = THREE.MathUtils.clamp(
+        this._sph.radius * Math.exp(-dz * 1.65 * speedMult * dt),
+        12,
+        6000
+      );
+    }
+    off.setFromSpherical(this._sph);
+    this.camera.position.copy(this.controls.target).add(off);
+    this.controls.update();
+    this.emitSnapshot();
   }
 
   private getCamRotDeg(): number {
@@ -4836,12 +5518,24 @@ export class EarthEngine {
         for (const el of this.airportLabelEls.values()) el.style.display = 'none';
         for (const el of this.portLabelEls.values()) el.style.display = 'none';
 
+        if (this.activeTouches.size === 0 && (Math.abs(this.lookYawVel) > 0.001 || Math.abs(this.lookPitchVel) > 0.001)) {
+          this.yaw += this.lookYawVel * dt;
+          this.pitch = THREE.MathUtils.clamp(this.pitch + this.lookPitchVel * dt, -1.42, 1.25);
+          const damp = Math.exp(-8.5 * dt);
+          this.lookYawVel *= damp;
+          this.lookPitchVel *= damp;
+        }
+
         const f =
           (this.keys.KeyW || this.keys.ArrowUp ? 1 : 0) -
-          (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0);
+          (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0) +
+          this.touchMoveStep.f;
         const sd =
           (this.keys.KeyD || this.keys.ArrowRight ? 1 : 0) -
-          (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0);
+          (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0) +
+          this.touchMoveStep.sd;
+        this.touchMoveStep.f = 0;
+        this.touchMoveStep.sd = 0;
         const rot = (this.keys.KeyE ? 1 : 0) - (this.keys.KeyQ ? 1 : 0);
         const elev = (this.keys.KeyR ? 1 : 0) - (this.keys.KeyF ? 1 : 0);
         const boost = this.keys.ShiftLeft || this.keys.ShiftRight ? 2.8 : 1.0;
@@ -4857,21 +5551,25 @@ export class EarthEngine {
         }
 
         let bob = 0;
-        if (f || sd) {
+        if (Math.abs(f) > 1e-4 || Math.abs(sd) > 1e-4) {
           const baseU = this.localEyeAglM < 18 ? 1.8 : this.localEyeAglM < 140 ? 4.8 : 10.5;
           const sp = baseU * boost * dt;
           const fwdX = -Math.sin(this.yaw);
           const fwdZ = -Math.cos(this.yaw);
           const rtX = Math.cos(this.yaw);
           const rtZ = -Math.sin(this.yaw);
-          const mvLen = Math.hypot(fwdX * f + rtX * sd, fwdZ * f + rtZ * sd) || 1;
+          const mvX = fwdX * f + rtX * sd;
+          const mvZ = fwdZ * f + rtZ * sd;
+          const mvMag = Math.hypot(mvX, mvZ);
+          const moveDist = mvMag > 1.2 ? sp * Math.min(2.4, mvMag) : sp;
+          const mvLen = mvMag || 1;
           this.localPosX = THREE.MathUtils.clamp(
-            this.localPosX + ((fwdX * f + rtX * sd) / mvLen) * sp,
+            this.localPosX + (mvX / mvLen) * moveDist,
             -86,
             86
           );
           this.localPosZ = THREE.MathUtils.clamp(
-            this.localPosZ + ((fwdZ * f + rtZ * sd) / mvLen) * sp,
+            this.localPosZ + (mvZ / mvLen) * moveDist,
             -86,
             86
           );
@@ -4904,15 +5602,19 @@ export class EarthEngine {
         const aLocal = astro(this.simT);
         const gLocal = this.obsGeo();
         const sunLocal = azAlt(gLocal.lat, gLocal.lon, aLocal.sLat, aLocal.sLon);
-        this.localStage.setSunDirection(sunLocal.az, sunLocal.alt);
+        const isTwilight = this.mode === 'twilight';
+        this.localStage.setSunDirection(sunLocal.az, sunLocal.alt, isTwilight);
 
-        const dayFactorLocal = THREE.MathUtils.clamp((sunLocal.alt + 10) / 38, 0, 1);
+        const dayFactorLocal = isTwilight
+          ? THREE.MathUtils.clamp((sunLocal.alt + 14) / 30, 0, 1)
+          : THREE.MathUtils.clamp((sunLocal.alt + 10) / 38, 0, 1);
         this.skyDome.visible = true;
         this.skyDome.scale.setScalar(0.024);
         this.skyDome.position.copy(this.camera.position);
         this.skyUniforms.uOpacity.value = 0.96;
         this.skyUniforms.uUp.value.set(0, 1, 0);
         this.skyUniforms.uDayFactor.value = dayFactorLocal;
+        this.skyUniforms.uTwilight.value = isTwilight ? 1 : 0;
         const sAzRad = sunLocal.az * RAD_DEG;
         const sAltRad = sunLocal.alt * RAD_DEG;
         this.skyUniforms.uSunDir.value
@@ -4922,11 +5624,12 @@ export class EarthEngine {
             -Math.cos(sAzRad) * Math.cos(sAltRad)
           )
           .normalize();
-        const fR = THREE.MathUtils.lerp(0.07, 0.56, THREE.MathUtils.smoothstep(dayFactorLocal, 0.25, 0.85));
-        const fG = THREE.MathUtils.lerp(0.12, 0.78, THREE.MathUtils.smoothstep(dayFactorLocal, 0.25, 0.85));
-        const fB = THREE.MathUtils.lerp(0.24, 0.96, THREE.MathUtils.smoothstep(dayFactorLocal, 0.25, 0.85));
+        const fogCurveLocal = THREE.MathUtils.smoothstep(dayFactorLocal, 0.25, 0.85);
+        const fR = THREE.MathUtils.lerp(isTwilight ? 0.014 : 0.07, 0.56, fogCurveLocal);
+        const fG = THREE.MathUtils.lerp(isTwilight ? 0.024 : 0.12, 0.78, fogCurveLocal);
+        const fB = THREE.MathUtils.lerp(isTwilight ? 0.060 : 0.24, 0.96, fogCurveLocal);
         this.sceneFog.color.setRGB(fR, fG, fB);
-        this.sceneFog.density = 0.0042;
+        this.sceneFog.density = isTwilight ? 0.0036 : 0.0042;
 
         // Project local peaks, hills, rivers, towns & landmarks
         const filterMode = this.localGroundState.filter;
@@ -4939,7 +5642,13 @@ export class EarthEngine {
             (filterMode === 'peaks' && (kind === 'peak' || kind === 'hill')) ||
             (filterMode === 'water' && (kind === 'river' || kind === 'lake')) ||
             (filterMode === 'landmarks' && (kind === 'town' || kind === 'landmark'));
-          if (!this.localGroundState.showLabels || !matchesFilter) {
+          const categoryToggleAllowed =
+            kind === 'town' || kind === 'landmark'
+              ? this.layers.cityLabels
+              : kind === 'peak' || kind === 'hill'
+                ? this.layers.peakLabels
+                : true;
+          if (!this.localGroundState.showLabels || !matchesFilter || !categoryToggleAllowed) {
             el.style.display = 'none';
             continue;
           }
@@ -4985,6 +5694,8 @@ export class EarthEngine {
       const curCamDist = this.eyeView
         ? this.eyeZoom
         : this.camera.position.distanceTo(this.controls.target);
+      this.maybeUpdateAutoMeshLod(curCamDist);
+      this.uniforms.uCamDist.value = curCamDist;
       this.magSystem.uniforms.uTime.value = timeSec;
       this.magSystem.uniforms.uCamDist.value = curCamDist;
       this.auroraSystem.uniforms.uCamDist.value = curCamDist;
@@ -5210,6 +5921,7 @@ export class EarthEngine {
         this.camera.lookAt(camPos.clone().addScaledVector(lookDir, 240));
       } else {
         this.camera.up.set(0, 1, 0);
+        this.controls.screenSpacePanning = this.gm > 0.5;
         if (this.goal) {
           const lerpAlpha = 1 - Math.exp(-4.2 * dt);
           this.camera.position.lerp(this.goal.pos, lerpAlpha);
@@ -5217,6 +5929,26 @@ export class EarthEngine {
           if (++this.goal.n > 110) this.goal = null;
         }
         this.controls.update();
+      }
+
+      // Smooth touch release inertia for first-person look views
+      if (this.activeTouches.size === 0 && (Math.abs(this.lookYawVel) > 0.001 || Math.abs(this.lookPitchVel) > 0.001)) {
+        if (this.eyeView) {
+          this.yaw += this.lookYawVel * dt;
+          this.pitch = THREE.MathUtils.clamp(this.pitch + this.lookPitchVel * dt, -1.42, 1.25);
+        } else if (flightSnapNow.cockpitView) {
+          this.cockpitYaw = THREE.MathUtils.clamp(this.cockpitYaw + this.lookYawVel * dt, -1.65, 1.65);
+          this.cockpitPitch = THREE.MathUtils.clamp(this.cockpitPitch + this.lookPitchVel * dt, -1.25, 0.72);
+        } else if (yachtSnapNow.bowView) {
+          this.bowYaw = THREE.MathUtils.clamp(this.bowYaw + this.lookYawVel * dt, -1.85, 1.85);
+          this.bowPitch = THREE.MathUtils.clamp(this.bowPitch + this.lookPitchVel * dt, -0.75, 0.75);
+        } else if (issSnapNow.cockpitView) {
+          this.issYaw += this.lookYawVel * dt;
+          this.issPitch = THREE.MathUtils.clamp(this.issPitch + this.lookPitchVel * dt, -1.48, 0.25);
+        }
+        const damp = Math.exp(-8.5 * dt);
+        this.lookYawVel *= damp;
+        this.lookPitchVel *= damp;
       }
 
       // Always-active WASD / Arrows / Q-E / R-F navigation across all zoom levels
@@ -5242,10 +5974,14 @@ export class EarthEngine {
         const sp = (this.keys.ShiftLeft || this.keys.ShiftRight ? baseSpeed * 3.0 : baseSpeed) * dt;
         const f =
           (this.keys.KeyW || this.keys.ArrowUp ? 1 : 0) -
-          (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0);
+          (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0) +
+          this.touchMoveStep.f;
         const sd =
           (this.keys.KeyD || this.keys.ArrowRight ? 1 : 0) -
-          (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0);
+          (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0) +
+          this.touchMoveStep.sd;
+        this.touchMoveStep.f = 0;
+        this.touchMoveStep.sd = 0;
         const rot = (this.keys.KeyE ? 1 : 0) - (this.keys.KeyQ ? 1 : 0);
         const zm = (this.keys.KeyF ? 1 : 0) - (this.keys.KeyR ? 1 : 0);
         if (rot) {
@@ -5266,19 +6002,21 @@ export class EarthEngine {
           .addScaledVector(surfUp, Math.sin(this.pitch))
           .normalize();
 
-        if (this.eyeView && (f || sd)) {
+        if (this.eyeView && (Math.abs(f) > 1e-4 || Math.abs(sd) > 1e-4)) {
           const fwdTang = this._v3c.copy(lookFwd).addScaledVector(surfUp, -lookFwd.dot(surfUp));
           if (fwdTang.lengthSq() < 1e-4) fwdTang.copy(surfNorth).multiplyScalar(-1);
           fwdTang.normalize();
           const rightTang = this._v3d.crossVectors(fwdTang, surfUp).normalize();
           const mvWorld = this._v3e.copy(fwdTang).multiplyScalar(f).addScaledVector(rightTang, sd);
           if (mvWorld.lengthSq() > 1e-6) {
+            const mvMag = mvWorld.length();
+            const stepLen = mvMag > 1.2 ? sp * Math.min(2.6, mvMag) : sp;
             mvWorld.normalize();
             const invDiskQ = this._q1.setFromRotationMatrix(this.disk.matrixWorld).invert();
             const mvLocal = mvWorld.applyQuaternion(invDiskQ);
             if (this.gm > 0.5) {
               const pSph = sphDir(gObs.lat, gObs.lon, this._v3);
-              pSph.addScaledVector(mvLocal, sp / (DISK_RAD / Math.PI)).normalize();
+              pSph.addScaledVector(mvLocal, stepLen / (DISK_RAD / Math.PI)).normalize();
               const newLat = THREE.MathUtils.clamp(
                 Math.asin(THREE.MathUtils.clamp(pSph.y, -1, 1)) / RAD_DEG,
                 -89.4,
@@ -5289,8 +6027,8 @@ export class EarthEngine {
               this.obs.u = THREE.MathUtils.clamp((px / DISK_RAD + 1) / 2, 0, 1);
               this.obs.v = THREE.MathUtils.clamp((py / DISK_RAD + 1) / 2, 0, 1);
             } else {
-              const nu = this.obs.u + (mvLocal.x * sp) / PLANE_W;
-              const nv = this.obs.v - (mvLocal.z * sp) / PLANE_W;
+              const nu = this.obs.u + (mvLocal.x * stepLen) / PLANE_W;
+              const nv = this.obs.v - (mvLocal.z * stepLen) / PLANE_W;
               if (this.inDisc(nu, nv)) {
                 this.obs.u = nu;
                 this.obs.v = nv;
@@ -5594,8 +6332,14 @@ export class EarthEngine {
         if (vis && isPointType) {
           if (this.eyeView) {
             if (geoKm > 1000 || dd < 8) vis = false;
+          } else if (
+            this.layers.autoCullZoomLabels &&
+            (tp === 'city' || tp === 'pk') &&
+            orbitCamDist > 360
+          ) {
+            vis = false;
           } else if (orbitCamDist < 950) {
-            const maxRadiusKm = Math.max(1000, orbitCamDist * 3.8);
+            const maxRadiusKm = Math.max(850, orbitCamDist * 3.4);
             if (geoKm > maxRadiusKm) vis = false;
           }
         }
@@ -5863,7 +6607,10 @@ export class EarthEngine {
       const inIssCupola = issSnapNow.cockpitView;
       const gObsSky = this.obsGeo();
       const sAltObs = azAlt(gObsSky.lat, gObsSky.lon, a.sLat, a.sLon).alt;
-      const dayFactor = THREE.MathUtils.clamp((sAltObs + 10) / 38, 0, 1);
+      const isTwilightMode = this.mode === 'twilight';
+      const dayFactor = isTwilightMode
+        ? THREE.MathUtils.clamp((sAltObs + 14) / 30, 0, 1)
+        : THREE.MathUtils.clamp((sAltObs + 10) / 38, 0, 1);
       const lowCamSky =
         this.eyeView
           ? 0.96
@@ -5872,6 +6619,7 @@ export class EarthEngine {
             : 0;
       const skyOp = inCockpit || inIssCupola ? 0 : inBow ? 0.78 : lowCamSky;
       this.skyUniforms.uOpacity.value = skyOp;
+      this.skyUniforms.uTwilight.value = isTwilightMode ? 1 : 0;
       this.skyDome.visible = skyOp > 0.01;
       if (this.skyDome.visible) {
         this.skyDome.position.copy(this.camera.position);
@@ -5883,13 +6631,22 @@ export class EarthEngine {
         const sunWorld = this._v3.copy(this._sunPos).applyMatrix4(this.disk.matrixWorld);
         this.skyUniforms.uSunDir.value.copy(sunWorld).sub(this.camera.position).normalize();
         this.skyUniforms.uDayFactor.value = dayFactor;
-        const fogR = THREE.MathUtils.lerp(0.06, 0.56, THREE.MathUtils.smoothstep(dayFactor, 0.25, 0.85));
-        const fogG = THREE.MathUtils.lerp(0.11, 0.78, THREE.MathUtils.smoothstep(dayFactor, 0.25, 0.85));
-        const fogB = THREE.MathUtils.lerp(0.22, 0.96, THREE.MathUtils.smoothstep(dayFactor, 0.25, 0.85));
+        const fogCurve = THREE.MathUtils.smoothstep(dayFactor, 0.25, 0.85);
+        const fogR = THREE.MathUtils.lerp(isTwilightMode ? 0.014 : 0.06, 0.56, fogCurve);
+        const fogG = THREE.MathUtils.lerp(isTwilightMode ? 0.022 : 0.11, 0.78, fogCurve);
+        const fogB = THREE.MathUtils.lerp(isTwilightMode ? 0.055 : 0.22, 0.96, fogCurve);
         this.sceneFog.color.setRGB(fogR, fogG, fogB);
-        this.sceneFog.density = skyOp * (this.eyeView ? 0.00058 : 0.00032);
+        this.sceneFog.density = skyOp * (this.eyeView ? (isTwilightMode ? 0.00046 : 0.00058) : 0.00032);
       } else {
         this.sceneFog.density = 0;
+      }
+
+      if (this.gm <= 1e-4 && this.eyeView && dayFactor < 0.78) {
+        const starsMat = this.stars.material as THREE.PointsMaterial;
+        this.farG.visible = true;
+        this.stars.visible = true;
+        this.sunFar.visible = false;
+        starsMat.opacity = THREE.MathUtils.clamp((0.78 - dayFactor) / 0.55, 0, 0.95);
       }
 
       // Gently boost orbital Sun Track visibility at 30,000+ km
@@ -6072,6 +6829,7 @@ export class EarthEngine {
       bandStep: this.uniforms.uBand.value,
       agl: this.localGroundState.active ? this.localEyeAglM : this.obs.agl,
       meshDetail: this.N,
+      autoMeshLod: this.autoMeshLod,
       wireframeColor: this.wireframeColor,
       polarityDir: (this.magSystem.uniforms.uDir.value >= 0 ? 1 : -1) as 1 | -1,
       sunLat: a.sLat,

@@ -1,10 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Anchor,
   Compass,
   Gauge,
   Globe2,
+  Maximize2,
+  Minus,
   Move,
+  Orbit,
   Pause,
   Play,
   Trophy,
@@ -25,6 +28,7 @@ interface YachtJourneyCardProps {
   onSetSpeed: (speedMult: number) => void;
   onSetProgress: (progress: number) => void;
   onToggleBowView: () => void;
+  onFocusIssOverview: () => void;
   onToggleGlobe: () => void;
 }
 
@@ -40,8 +44,10 @@ export const YachtJourneyCard: React.FC<YachtJourneyCardProps> = ({
   onSetSpeed,
   onSetProgress,
   onToggleBowView,
+  onFocusIssOverview,
   onToggleGlobe,
 }) => {
+  const [minimized, setMinimized] = useState(false);
   const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
 
   const activeRoute =
@@ -60,12 +66,12 @@ export const YachtJourneyCard: React.FC<YachtJourneyCardProps> = ({
       ref={setPanelRef}
       style={dragStyle}
       aria-label="World-Record Yacht Journeys & Bow View"
-      className={`fixed top-[58px] z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-146px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-teal-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[96px] z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-184px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-teal-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
         rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'
       } ${isDragging ? 'ring-1 ring-teal-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Draggable Header + Upper-Right Red X Close Button */}
+      {/* Draggable Header + Minimize (Minus) before Red X Close Button */}
       <div
         {...dragHandleProps}
         className="flex items-start justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
@@ -89,19 +95,36 @@ export const YachtJourneyCard: React.FC<YachtJourneyCardProps> = ({
             Black sea-surface tracks · Flat seas enabled
           </div>
         </div>
-        <button
-          type="button"
-          title="Close Yacht & Bow Panel"
-          aria-label="Close Yacht & Bow Panel"
-          onClick={(e) => {
-            onClose();
-            blurOnDone(e);
-          }}
-          className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer shrink-0 transition-colors"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            title={minimized ? 'Expand Yacht Panel' : 'Minimize Yacht Panel'}
+            aria-label={minimized ? 'Expand Yacht Panel' : 'Minimize Yacht Panel'}
+            onClick={(e) => {
+              setMinimized((p) => !p);
+              blurOnDone(e);
+            }}
+            className="p-1 rounded-md bg-slate-800/90 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+          >
+            {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            title="Close Yacht & Bow Panel"
+            aria-label="Close Yacht & Bow Panel"
+            onClick={(e) => {
+              onClose();
+              blurOnDone(e);
+            }}
+            className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
+
+      {!minimized && (
+      <>
 
       {/* Record Route Selector */}
       <div className="space-y-1">
@@ -154,22 +177,35 @@ export const YachtJourneyCard: React.FC<YachtJourneyCardProps> = ({
         </div>
       </div>
 
-      {/* Primary Ride Controls: Front-of-Boat Bow View + Flat Disk / 3D Glober */}
-      <div className="grid grid-cols-2 gap-1.5">
+      {/* Primary Ride Controls: Bow Ride + ISS Route View + Earth plane / 3D Globus */}
+      <div className="grid grid-cols-3 gap-1.5">
         <button
           type="button"
           onClick={(e) => {
             onToggleBowView();
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border font-semibold cursor-pointer transition-colors ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
             yacht.bowView
               ? 'bg-emerald-600/90 border-emerald-400 text-white'
               : 'bg-teal-600/30 border-teal-400/70 text-teal-100 hover:bg-teal-600/45'
           }`}
         >
-          <Video className="w-3.5 h-3.5" />
-          {yacht.bowView ? 'Exit Bow View' : 'Yacht Bow Ride'}
+          <Video className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{yacht.bowView ? 'Exit Bow' : 'Bow Ride'}</span>
+        </button>
+
+        <button
+          type="button"
+          title="Tilted ISS-height view to inspect ocean yacht route on Earth plane"
+          onClick={(e) => {
+            onFocusIssOverview();
+            blurOnDone(e);
+          }}
+          className="inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-md border text-[11px] font-semibold bg-amber-500/20 border-amber-400/65 text-amber-100 hover:bg-amber-500/35 cursor-pointer transition-colors"
+        >
+          <Orbit className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          <span className="truncate">ISS View</span>
         </button>
 
         <button
@@ -178,14 +214,14 @@ export const YachtJourneyCard: React.FC<YachtJourneyCardProps> = ({
             onToggleGlobe();
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border font-semibold cursor-pointer transition-colors ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
             globeMode
               ? 'bg-indigo-600/85 border-indigo-400 text-white'
               : 'bg-slate-800/85 border-slate-600/60 text-slate-100 hover:border-teal-400'
           }`}
         >
-          <Globe2 className="w-3.5 h-3.5" />
-          {globeMode ? 'On 3D Glober' : 'On Flat Disk'}
+          <Globe2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{globeMode ? 'Earth plane view' : 'Globus view'}</span>
         </button>
       </div>
 
@@ -285,6 +321,8 @@ export const YachtJourneyCard: React.FC<YachtJourneyCardProps> = ({
       <div className="text-[10.5px] text-slate-300 leading-relaxed bg-slate-900/55 border border-slate-700/40 rounded-lg px-2.5 py-1.5">
         <span className="font-semibold text-amber-300">Route Geometry:</span> {activeRoute.note}
       </div>
+      </>
+      )}
     </aside>
   );
 };

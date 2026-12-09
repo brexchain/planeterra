@@ -1,10 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Compass,
   Gauge,
   Globe2,
+  Maximize2,
+  Minus,
   Mountain,
   Move,
+  Orbit,
   Pause,
   Plane,
   Play,
@@ -26,6 +29,7 @@ interface FlightCockpitCardProps {
   onSetProgress: (progress: number) => void;
   onSetAltitudeMode: (exaggerated: boolean) => void;
   onToggleCockpitView: () => void;
+  onFocusIssOverview: () => void;
   onToggleGlobe: () => void;
 }
 
@@ -42,8 +46,10 @@ export const FlightCockpitCard: React.FC<FlightCockpitCardProps> = ({
   onSetProgress,
   onSetAltitudeMode,
   onToggleCockpitView,
+  onFocusIssOverview,
   onToggleGlobe,
 }) => {
+  const [minimized, setMinimized] = useState(false);
   const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
 
   const activeRoute =
@@ -60,12 +66,12 @@ export const FlightCockpitCard: React.FC<FlightCockpitCardProps> = ({
       ref={setPanelRef}
       style={dragStyle}
       aria-label="Long-Haul Commercial Flights & Cockpit View"
-      className={`fixed top-[58px] z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-146px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-sky-400/40 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[96px] z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-184px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-sky-400/40 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
         rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'
       } ${isDragging ? 'ring-1 ring-sky-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Draggable Header + Upper-Right Red X Close Button */}
+      {/* Draggable Header + Minimize (Minus) before Red X Close Button */}
       <div
         {...dragHandleProps}
         className="flex items-start justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
@@ -83,19 +89,36 @@ export const FlightCockpitCard: React.FC<FlightCockpitCardProps> = ({
             {activeRoute.aircraft} · {activeRoute.code}
           </div>
         </div>
-        <button
-          type="button"
-          title="Close Flight & Cockpit Panel"
-          aria-label="Close Flight & Cockpit Panel"
-          onClick={(e) => {
-            onClose();
-            blurOnDone(e);
-          }}
-          className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer shrink-0 transition-colors"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            title={minimized ? 'Expand Flight Panel' : 'Minimize Flight Panel'}
+            aria-label={minimized ? 'Expand Flight Panel' : 'Minimize Flight Panel'}
+            onClick={(e) => {
+              setMinimized((p) => !p);
+              blurOnDone(e);
+            }}
+            className="p-1 rounded-md bg-slate-800/90 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+          >
+            {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            title="Close Flight & Cockpit Panel"
+            aria-label="Close Flight & Cockpit Panel"
+            onClick={(e) => {
+              onClose();
+              blurOnDone(e);
+            }}
+            className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
+
+      {!minimized && (
+      <>
 
       {/* 10 Far-Distance Multi-Stop Route Selector */}
       <div className="space-y-1">
@@ -148,22 +171,35 @@ export const FlightCockpitCard: React.FC<FlightCockpitCardProps> = ({
         </div>
       </div>
 
-      {/* Primary Comparison Controls: Cockpit View + Disk / Globe Toggle */}
-      <div className="grid grid-cols-2 gap-1.5">
+      {/* Primary Comparison Controls: Cockpit View + ISS Route View + Disk / Globe Toggle */}
+      <div className="grid grid-cols-3 gap-1.5">
         <button
           type="button"
           onClick={(e) => {
             onToggleCockpitView();
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border font-semibold cursor-pointer transition-colors ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
             flight.cockpitView
               ? 'bg-emerald-600/90 border-emerald-400 text-white'
               : 'bg-sky-600/30 border-sky-400/70 text-sky-100 hover:bg-sky-600/45'
           }`}
         >
-          <Video className="w-3.5 h-3.5" />
-          {flight.cockpitView ? 'Exit Cockpit' : 'Cockpit View'}
+          <Video className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{flight.cockpitView ? 'Exit' : 'Cockpit'}</span>
+        </button>
+
+        <button
+          type="button"
+          title="Tilted ISS-height view to inspect full flight corridor on Earth plane"
+          onClick={(e) => {
+            onFocusIssOverview();
+            blurOnDone(e);
+          }}
+          className="inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-md border text-[11px] font-semibold bg-amber-500/20 border-amber-400/65 text-amber-100 hover:bg-amber-500/35 cursor-pointer transition-colors"
+        >
+          <Orbit className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          <span className="truncate">ISS View</span>
         </button>
 
         <button
@@ -172,20 +208,20 @@ export const FlightCockpitCard: React.FC<FlightCockpitCardProps> = ({
             onToggleGlobe();
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border font-semibold cursor-pointer transition-colors ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
             globeMode
               ? 'bg-indigo-600/85 border-indigo-400 text-white'
               : 'bg-slate-800/85 border-slate-600/60 text-slate-100 hover:border-sky-400'
           }`}
         >
-          <Globe2 className="w-3.5 h-3.5" />
-          {globeMode ? 'On 3D Glober' : 'On Flat Disk'}
+          <Globe2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{globeMode ? 'Earth plane view' : 'Globus view'}</span>
         </button>
       </div>
 
       {flight.cockpitView && (
         <div className="px-2 py-1 rounded bg-emerald-950/50 border border-emerald-400/40 text-[10.5px] text-emerald-100 leading-snug">
-          Drag mouse in viewport to look around from the flight deck · Scroll wheel adjusts FOV · Switch Flat Disk ↔ 3D Glober to compare terrain passing beneath.
+          Drag mouse in viewport to look around from the flight deck · Scroll wheel adjusts FOV · Switch Earth plane ↔ 3D Globus to compare terrain passing beneath.
         </div>
       )}
 
@@ -311,10 +347,12 @@ export const FlightCockpitCard: React.FC<FlightCockpitCardProps> = ({
         </div>
       </div>
 
-      {/* Flat Disk vs Glober Geometry Comparison Note */}
+      {/* Earth plane vs Globus Geometry Comparison Note */}
       <div className="text-[10.5px] text-slate-300 leading-relaxed bg-slate-900/55 border border-slate-700/40 rounded-lg px-2.5 py-1.5">
-        <span className="font-semibold text-amber-300">Flat Disk vs Glober:</span> {activeRoute.flatNote}
+        <span className="font-semibold text-amber-300">Earth plane vs Globus:</span> {activeRoute.flatNote}
       </div>
+      </>
+      )}
     </aside>
   );
 };

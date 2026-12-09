@@ -46,18 +46,60 @@ export class LocalGroundStage {
     return this.projectedFeatures;
   }
 
-  public setSunDirection(azDeg: number, altDeg: number) {
+  public setSunDirection(azDeg: number, altDeg: number, twilightMode = false) {
     const az = azDeg * RAD_DEG;
-    const alt = Math.max(6, altDeg) * RAD_DEG;
+    const alt = Math.max(2, altDeg) * RAD_DEG;
     const ca = Math.cos(alt);
     // North = -Z, East = +X
     const dirX = Math.sin(az) * ca;
     const dirY = Math.sin(alt);
     const dirZ = -Math.cos(az) * ca;
     this.sunLight.position.set(dirX * 220, dirY * 220, dirZ * 220);
-    const dayFactor = THREE.MathUtils.clamp((altDeg + 8) / 35, 0.12, 1);
-    this.sunLight.intensity = 0.25 + 1.35 * dayFactor;
-    this.hemiLight.intensity = 0.28 + 0.55 * dayFactor;
+
+    // Golden hour / civil Dämmerung warmth around -6°..+12°
+    const lowSunBand =
+      THREE.MathUtils.smoothstep(altDeg, -11, 0) *
+      (1 - THREE.MathUtils.smoothstep(altDeg, 3, 18));
+    if (lowSunBand > 0.05) {
+      this.sunLight.color.setRGB(
+        THREE.MathUtils.lerp(1.0, 1.0, lowSunBand),
+        THREE.MathUtils.lerp(0.95, 0.50, lowSunBand),
+        THREE.MathUtils.lerp(0.86, 0.22, lowSunBand)
+      );
+    } else if (altDeg < -8) {
+      // Cool dim starlight/moonlight tint at deep night
+      this.sunLight.color.setRGB(0.45, 0.62, 0.96);
+    } else {
+      this.sunLight.color.setRGB(1.0, 0.96, 0.87);
+    }
+
+    const dayCurve = twilightMode
+      ? THREE.MathUtils.smoothstep(altDeg, -14, 16)
+      : THREE.MathUtils.smoothstep(altDeg, -16, 24);
+    const hemiNight = twilightMode ? 0.09 : 0.16;
+    const sunNight = twilightMode ? 0.03 : 0.08;
+
+    this.sunLight.intensity = sunNight + (twilightMode ? 1.32 : 1.45) * dayCurve;
+    this.hemiLight.intensity = hemiNight + (twilightMode ? 0.68 : 0.72) * dayCurve;
+
+    // Shift sky/ground ambient bounce through twilight violet-cobalt into deep night
+    const twiPeak =
+      THREE.MathUtils.smoothstep(altDeg, -15, -4) *
+      (1 - THREE.MathUtils.smoothstep(altDeg, 0, 14));
+    const nightT = 1 - THREE.MathUtils.smoothstep(altDeg, -18, -2);
+    const skyR = THREE.MathUtils.lerp(0.80, 0.24, twiPeak) * (1 - nightT * 0.75);
+    const skyG = THREE.MathUtils.lerp(0.91, 0.34, twiPeak) * (1 - nightT * 0.70);
+    const skyB = THREE.MathUtils.lerp(1.00, 0.68, twiPeak) * (1 - nightT * 0.45);
+    this.hemiLight.color.setRGB(
+      THREE.MathUtils.clamp(skyR, 0.05, 1),
+      THREE.MathUtils.clamp(skyG, 0.08, 1),
+      THREE.MathUtils.clamp(skyB, 0.18, 1)
+    );
+    this.hemiLight.groundColor.setRGB(
+      THREE.MathUtils.lerp(0.12, 0.03, nightT),
+      THREE.MathUtils.lerp(0.17, 0.04, nightT),
+      THREE.MathUtils.lerp(0.13, 0.09, nightT)
+    );
   }
 
   public latLonToLocalXZ(lat: number, lon: number): [number, number] {

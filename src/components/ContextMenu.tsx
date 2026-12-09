@@ -16,6 +16,8 @@ import {
   LayoutGrid,
   Magnet,
   MapPin,
+  Maximize2,
+  Minus,
   Moon,
   Mountain,
   Move,
@@ -65,6 +67,7 @@ interface ContextMenuProps {
   yachtHudOpen: boolean;
   weatherPanelOpen: boolean;
   issHudOpen: boolean;
+  kugelOpen: boolean;
   onClose: () => void;
   onMoveLighthouse: (u: number, v: number) => void;
   onStartRuler: (lat: number, lon: number, alt: number) => void;
@@ -76,6 +79,7 @@ interface ContextMenuProps {
   onSetExaggeration: (v: number) => void;
   onSetBandStep: (v: number) => void;
   onSetMeshDetail: (d: number) => void;
+  onSetAutoMeshLod: (enabled: boolean) => void;
   onSetWireframeColor: (hex: string) => void;
   onSetMagnetismEnabled: (enabled: boolean) => void;
   onSetMagneticPreset: (preset: MagneticPresetId) => void;
@@ -116,10 +120,12 @@ interface ContextMenuProps {
   onToggleWeatherPanel: () => void;
   onToggleIssHud: () => void;
   onToggleIssCupola: () => void;
+  onToggleKugel: () => void;
   onOpenImpressum: () => void;
   onFocusRingOfFire: () => void;
   onInspectBottomCables: () => void;
   onToggleRuler: () => void;
+  onFocusIssOverview: (subject: 'flights' | 'yachts' | 'iss' | 'cables' | 'weather' | 'disasters') => void;
 }
 
 type FlyoutKey =
@@ -140,6 +146,7 @@ const INSPECTION_MODES: Array<{ id: TerrainMode; label: string }> = [
   { id: 'reliefSlope', label: 'Slope Relief' },
   { id: 'infrared', label: 'Infrared' },
   { id: 'sight', label: 'Eye of Sight' },
+  { id: 'twilight', label: 'Twilight (Dämmerung)' },
   { id: 'magneticOnly', label: 'Magnetic Only' },
 ];
 
@@ -189,6 +196,7 @@ const SURFACE_LAYERS: Array<[keyof LayerToggles, string]> = [
   ['seasonalSnow', 'Seasonal Snow'],
   ['graticule', 'Lat / Lon Grid'],
   ['dayNight', 'Day / Night'],
+  ['terminatorLine', 'Terminator Line'],
   ['altitudeSlice', 'Altitude Slice'],
   ['faceted', 'Faceted Mesh'],
 ];
@@ -197,11 +205,12 @@ const LABELS_AND_OPTICS_LAYERS: Array<[keyof LayerToggles, string]> = [
   ['sunTrack', 'Sun Analemma'],
   ['coffeeCup', 'Coffee Cup'],
   ['secondSunCusp', '2nd Sun Cusp'],
-  ['cityLabels', 'Cities'],
+  ['cityLabels', 'City Names (Walk & Map)'],
   ['lidarLabels', 'LiDAR Sites'],
-  ['peakLabels', 'Peaks'],
+  ['peakLabels', 'Peak Names'],
   ['trenchLabels', 'Trenches'],
   ['geoLabels', 'Regions'],
+  ['autoCullZoomLabels', 'Auto-Hide Zoomed Labels'],
   ['legend', 'Legend'],
 ];
 
@@ -220,7 +229,7 @@ const FLYOUT_TITLES: Record<FlyoutKey, string> = {
   craft: 'Flights, Yachts, Wx, Cables & ISS',
   sun: 'Sun Travel & Celestial Optics',
   magnetism: 'Magnetism, Aurora & CERN',
-  surface: 'Wireframe, Surface & Maps',
+  surface: 'Wireframe, Surface & Antique Maps',
   panels: 'Bottom Navbar & Windows',
 };
 
@@ -235,6 +244,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   yachtHudOpen,
   weatherPanelOpen,
   issHudOpen,
+  kugelOpen,
   onClose,
   onMoveLighthouse,
   onStartRuler,
@@ -246,6 +256,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onSetExaggeration,
   onSetBandStep,
   onSetMeshDetail,
+  onSetAutoMeshLod,
   onSetWireframeColor,
   onSetMagnetismEnabled,
   onSetMagneticPreset,
@@ -286,14 +297,18 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onToggleWeatherPanel,
   onToggleIssHud,
   onToggleIssCupola,
+  onToggleKugel,
   onOpenImpressum,
   onFocusRingOfFire,
   onInspectBottomCables,
   onToggleRuler,
+  onFocusIssOverview,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [activeFlyout, setActiveFlyout] = useState<FlyoutKey | null>(null);
   const [wirePaletteOpen, setWirePaletteOpen] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const [flyoutMinimized, setFlyoutMinimized] = useState(false);
 
   const { setPanelRef, dragStyle, isDragging, resetPosition, dragHandleProps } =
     useDraggablePanel({ disabled: !menu.open });
@@ -302,9 +317,12 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   useEffect(() => {
     if (menu.open) {
       resetPosition();
+      setMinimized(false);
     } else {
       setActiveFlyout(null);
       setWirePaletteOpen(false);
+      setMinimized(false);
+      setFlyoutMinimized(false);
     }
   }, [menu.open, menu.x, menu.y, resetPosition]);
 
@@ -519,6 +537,19 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             <div className="flex items-center justify-between gap-1">
               <span className="text-[10px] text-slate-400">Mesh Detail</span>
               <div className="flex gap-1">
+                <button
+                  type="button"
+                  aria-pressed={snap.autoMeshLod}
+                  title="Auto-increase mesh triangles when zooming in"
+                  onClick={() => onSetAutoMeshLod(!snap.autoMeshLod)}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                    snap.autoMeshLod
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  Auto
+                </button>
                 {[512, 1024, 1536, 2048].map((d) => (
                   <button
                     key={d}
@@ -526,7 +557,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                     onClick={() => onSetMeshDetail(d)}
                     className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border cursor-pointer ${
                       snap.meshDetail === d
-                        ? 'bg-sky-500 text-white border-sky-300 font-semibold'
+                        ? snap.autoMeshLod
+                          ? 'bg-sky-500/45 text-sky-100 border-sky-400 font-semibold'
+                          : 'bg-sky-500 text-white border-sky-300 font-semibold'
                         : 'bg-slate-800 text-slate-300 border-slate-700'
                     }`}
                   >
@@ -599,7 +632,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                 }`}
               >
                 <Globe2 className="w-3 h-3" />
-                {snap.globeMode ? '3D Globe' : 'Disk'}
+                {snap.globeMode ? 'Earth plane view' : 'Globus view'}
               </button>
               <button
                 type="button"
@@ -675,7 +708,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           {/* WASD & Eye Height */}
           <div className="pt-1.5 border-t border-slate-700/55 space-y-1.5">
             <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[10.5px] text-slate-300">WASD Moves</span>
+              <span className="text-[10.5px] text-slate-300">Steuerung / WASD</span>
               <div className="inline-flex rounded bg-slate-900/90 border border-slate-700/60 p-0.5 gap-0.5">
                 <button
                   type="button"
@@ -697,9 +730,59 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  Map
+                  Map Pan
                 </button>
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                aria-pressed={snap.layers.cityLabels}
+                onClick={() => onSetLayer('cityLabels', !snap.layers.cityLabels)}
+                className={`py-1 px-1.5 rounded text-[10px] font-medium border cursor-pointer truncate ${
+                  snap.layers.cityLabels
+                    ? 'bg-slate-700/90 border-slate-400/70 text-slate-100'
+                    : 'bg-slate-900/75 border-slate-700/60 text-slate-400'
+                }`}
+              >
+                {snap.layers.cityLabels ? 'City Names: On' : 'City Names: Off'}
+              </button>
+              <button
+                type="button"
+                aria-pressed={snap.layers.peakLabels}
+                onClick={() => onSetLayer('peakLabels', !snap.layers.peakLabels)}
+                className={`py-1 px-1.5 rounded text-[10px] font-medium border cursor-pointer truncate ${
+                  snap.layers.peakLabels
+                    ? 'bg-amber-600/30 border-amber-400/65 text-amber-100'
+                    : 'bg-slate-900/75 border-slate-700/60 text-slate-400'
+                }`}
+              >
+                {snap.layers.peakLabels ? 'Peak Names: On' : 'Peak Names: Off'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  ['flights', 'Flights'],
+                  ['yachts', 'Yachts'],
+                  ['iss', 'ISS'],
+                  ['cables', 'Cables'],
+                ] as const
+              ).map(([subj, lbl]) => (
+                <button
+                  key={subj}
+                  type="button"
+                  onClick={() => {
+                    onFocusIssOverview(subj);
+                    onClose();
+                  }}
+                  className="py-1 px-1 rounded text-[9.5px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-400/45 text-cyan-100 cursor-pointer truncate"
+                >
+                  {lbl}
+                </button>
+              ))}
             </div>
 
             <div className="px-2 py-1.5 rounded bg-slate-900/70 border border-slate-700/55">
@@ -718,6 +801,19 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                 className="w-full h-1.5 accent-amber-400 cursor-pointer"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={onToggleKugel}
+              className={`w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded text-[10.5px] font-semibold border cursor-pointer ${
+                kugelOpen
+                  ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                  : 'bg-slate-900/80 text-cyan-200 border-cyan-500/45 hover:border-cyan-400'
+              }`}
+            >
+              <Orbit className="w-3.5 h-3.5" />
+              {kugelOpen ? '3D Steuerungskugel + Compass · ON' : 'Open Steuerungskugel + Compass'}
+            </button>
           </div>
         </div>
       );
@@ -765,6 +861,33 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               <Orbit className="w-3 h-3 shrink-0" />
               Cupola
             </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1">
+            {(
+              [
+                ['flights', 'ISS Flights'],
+                ['yachts', 'ISS Yachts'],
+                ['iss', 'ISS Orbit'],
+                ['cables', 'ISS Cables'],
+                ['weather', 'ISS Wx'],
+                ['disasters', 'ISS Quakes'],
+              ] as const
+            ).map(([subj, lbl]) => (
+              <button
+                key={subj}
+                type="button"
+                title={`Tilted ISS overview for ${lbl}`}
+                onClick={() => {
+                  onFocusIssOverview(subj);
+                  onClose();
+                }}
+                className="inline-flex items-center justify-center gap-1 py-1 px-1 rounded border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-100 text-[9.5px] font-semibold cursor-pointer truncate"
+              >
+                <Orbit className="w-2.5 h-2.5 shrink-0" />
+                <span className="truncate">{lbl}</span>
+              </button>
+            ))}
           </div>
 
           <div className="grid grid-cols-2 gap-1">
@@ -852,7 +975,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                 [3600, '1h/s'],
                 [86400, '1d/s'],
                 [2592000, '30d/s'],
-                [31536000, '1y/s'],
+                [34713360, '1.1y/s'],
                 [31557600000, '1000y/s'],
               ] as const
             ).map(([mag, lbl]) => (
@@ -898,7 +1021,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               onClick={() => onStartCelestialMotion('sarosMultiYear')}
               className="px-2 py-1 rounded text-[10.5px] text-left bg-slate-900/75 border border-slate-700/50 text-teal-200 hover:border-teal-400 cursor-pointer"
             >
-              Multi-Year (1y/s)
+              Multi-Year (1.1y/s)
             </button>
           </div>
 
@@ -1091,26 +1214,38 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         <div className="space-y-2">
           {renderCheckboxGrid(SURFACE_LAYERS, 2)}
 
-          {/* Historical Maps */}
-          <div className="rounded bg-slate-900/75 border border-slate-700/55 p-1.5 space-y-1">
+          {/* Antique Maps (8 Famous World Charts) */}
+          <div className="rounded bg-slate-900/75 border border-slate-700/55 p-1.5 space-y-1.5">
             <div className="flex items-center justify-between gap-1.5">
               <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-200">
                 <ScrollText className="w-3 h-3" />
-                Historical Map
+                Antique Maps ({HISTORICAL_MAPS.length})
               </span>
-              <button
-                type="button"
-                onClick={() => onSetLayer('historyMap', !snap.layers.historyMap)}
-                className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
-                  snap.layers.historyMap
-                    ? 'bg-amber-500 text-slate-950 border-amber-300'
-                    : 'bg-slate-800 text-slate-300 border-slate-600/60'
-                }`}
-              >
-                {snap.layers.historyMap ? 'On' : 'Off'}
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectBottomTab('antiqueMaps');
+                    onClose();
+                  }}
+                  className="px-1.5 py-0.5 rounded text-[9.5px] border bg-slate-800 border-amber-400/40 text-amber-200 hover:border-amber-300 cursor-pointer"
+                >
+                  Atlas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetLayer('historyMap', !snap.layers.historyMap)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                    snap.layers.historyMap
+                      ? 'bg-amber-500 text-slate-950 border-amber-300'
+                      : 'bg-slate-800 text-slate-300 border-slate-600/60'
+                  }`}
+                >
+                  {snap.layers.historyMap ? 'On' : 'Off'}
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-3 gap-1">
+            <div className="grid grid-cols-2 gap-1">
               {HISTORICAL_MAPS.map((hm) => (
                 <button
                   key={hm.id}
@@ -1119,19 +1254,33 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                     if (!snap.layers.historyMap) onSetLayer('historyMap', true);
                     onSetHistoryMap(hm.id);
                   }}
-                  className={`px-1 py-0.5 rounded text-[10px] border truncate cursor-pointer ${
+                  className={`px-1.5 py-1 rounded text-[9.5px] border truncate text-left cursor-pointer ${
                     snap.historyMapId === hm.id && snap.layers.historyMap
                       ? 'bg-amber-600/80 text-white border-amber-400 font-semibold'
-                      : 'bg-slate-800/80 text-slate-300 border-slate-700/50'
+                      : 'bg-slate-800/80 text-slate-300 border-slate-700/50 hover:border-amber-400/60'
                   }`}
                 >
-                  {hm.year}
+                  {hm.shortLabel}
                 </button>
               ))}
             </div>
+            {(() => {
+              const curMap =
+                HISTORICAL_MAPS.find((m) => m.id === snap.historyMapId) ?? HISTORICAL_MAPS[0];
+              return (
+                <div className="rounded bg-slate-950/75 border border-amber-500/25 px-2 py-1 text-[9.5px] text-slate-300 leading-snug">
+                  <div className="font-semibold text-amber-200 truncate">
+                    {curMap.projectionFamily}
+                  </div>
+                  <div className="text-slate-400 line-clamp-2 mt-0.5">
+                    {curMap.cartographyBreakthrough}
+                  </div>
+                </div>
+              );
+            })()}
             <input
               type="range"
-              aria-label="Historical map opacity"
+              aria-label="Antique map opacity"
               min={0.15}
               max={1}
               step={0.05}
@@ -1216,6 +1365,28 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => onSelectBottomTab(activeBottomTab === 'magnetism' ? null : 'magnetism')}
+            className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              activeBottomTab === 'magnetism'
+                ? 'bg-sky-600/80 text-white border-sky-400 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            Magnetism Tray
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectBottomTab(activeBottomTab === 'antiqueMaps' ? null : 'antiqueMaps')}
+            className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
+              activeBottomTab === 'antiqueMaps'
+                ? 'bg-amber-600/80 text-white border-amber-400 font-semibold'
+                : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
+            }`}
+          >
+            Antique Maps Tray
+          </button>
+          <button
+            type="button"
             onClick={() => onSelectBottomTab(activeBottomTab === 'sky' ? null : 'sky')}
             className={`py-1.5 px-2 rounded text-[10.5px] border cursor-pointer ${
               activeBottomTab === 'sky'
@@ -1246,9 +1417,22 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                 : 'bg-slate-900/75 text-slate-300 border-slate-700/60'
             }`}
           >
-            Places Catalog
+            All Settings
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={onToggleKugel}
+          className={`w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded text-[10.5px] font-semibold border cursor-pointer ${
+            kugelOpen
+              ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+              : 'bg-slate-900/80 text-cyan-200 border-cyan-500/45 hover:border-cyan-400'
+          }`}
+        >
+          <Orbit className="w-3.5 h-3.5" />
+          3D Steuerungskugel + Compass · {kugelOpen ? 'ON' : 'OFF'}
+        </button>
 
         <button
           type="button"
@@ -1284,10 +1468,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         }`}
         onPointerDown={(e) => e.stopPropagation()}
       >
-        {/* Sticky Draggable Header + Upper-Right Red X */}
+        {/* Sticky Draggable Header + Minimize & Red X */}
         <div
           {...dragHandleProps}
-          className="sticky top-0 z-10 bg-[#0a101d]/95 backdrop-blur-md border-b border-slate-400/20 px-3 py-2 pr-9 cursor-grab active:cursor-grabbing select-none"
+          className="sticky top-0 z-10 bg-[#0a101d]/95 backdrop-blur-md border-b border-slate-400/20 px-3 py-2 pr-14 cursor-grab active:cursor-grabbing select-none"
         >
           <div className="flex items-center justify-between gap-2">
             {isMobile && activeFlyout ? (
@@ -1314,19 +1498,30 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               </>
             )}
           </div>
-          <button
-            type="button"
-            title="Close Menu"
-            aria-label="Close Context Menu"
-            onClick={onClose}
-            className="absolute top-1.5 right-1.5 p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
-          >
-            <X className="w-3 h-3" />
-          </button>
+          <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+            <button
+              type="button"
+              title={minimized ? 'Expand Map Options' : 'Minimize Map Options'}
+              aria-label={minimized ? 'Expand Map Options' : 'Minimize Map Options'}
+              onClick={() => setMinimized((prev) => !prev)}
+              className="p-1 rounded-md bg-slate-800/85 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+            >
+              {minimized ? <Maximize2 className="w-3 h-3" /> : <Minus className="w-3 h-3" />}
+            </button>
+            <button
+              type="button"
+              title="Close Menu"
+              aria-label="Close Context Menu"
+              onClick={onClose}
+              className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
         </div>
 
         {/* Mobile inline flyout fallback */}
-        {isMobile && activeFlyout ? (
+        {!minimized && (isMobile && activeFlyout ? (
           <div className="p-2">{renderFlyoutBody(activeFlyout)}</div>
         ) : (
           <div className="p-2 space-y-1.5">
@@ -1709,7 +1904,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               </button>
             </div>
           </div>
-        )}
+        ))}
       </div>
 
       {/* Desktop / Tablet Side-Expanding Flyout Box */}
@@ -1729,17 +1924,28 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               <Layers className="w-3.5 h-3.5 text-sky-300 shrink-0" />
               <span className="truncate">{FLYOUT_TITLES[activeFlyout]}</span>
             </span>
-            <button
-              type="button"
-              title="Close side submenu"
-              aria-label="Close side submenu"
-              onClick={() => setActiveFlyout(null)}
-              className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer shrink-0 transition-colors"
-            >
-              <X className="w-3 h-3" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                title={flyoutMinimized ? 'Expand side submenu' : 'Minimize side submenu'}
+                aria-label={flyoutMinimized ? 'Expand side submenu' : 'Minimize side submenu'}
+                onClick={() => setFlyoutMinimized((prev) => !prev)}
+                className="p-1 rounded-md bg-slate-800/85 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+              >
+                {flyoutMinimized ? <Maximize2 className="w-3 h-3" /> : <Minus className="w-3 h-3" />}
+              </button>
+              <button
+                type="button"
+                title="Close side submenu"
+                aria-label="Close side submenu"
+                onClick={() => setActiveFlyout(null)}
+                className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer shrink-0 transition-colors"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
           </div>
-          <div className="p-2.5">{renderFlyoutBody(activeFlyout)}</div>
+          {!flyoutMinimized && <div className="p-2.5">{renderFlyoutBody(activeFlyout)}</div>}
         </div>
       )}
     </div>

@@ -1216,7 +1216,7 @@ export function createMagneticSystem(): MagneticSystem {
       attribute float aB;
       attribute float aPol;
       attribute float aIntersect;
-      varying float vS, vB, vPol, vSide, vIntersect, vZoomBoost;
+      varying float vS, vB, vPol, vSide, vIntersect, vIssAtten;
       void main() {
         vS = aS;
         vB = aB;
@@ -1224,10 +1224,12 @@ export function createMagneticSystem(): MagneticSystem {
         vSide = aSide;
         vIntersect = aIntersect;
 
-        float zoomOutT = smoothstep(800.0, 1500.0, uCamDist);
-        float farOrbitT = smoothstep(1500.0, 3600.0, uCamDist);
-        vZoomBoost = zoomOutT;
-        float zoomWidthBoost = 1.0 + 0.95 * zoomOutT + 0.85 * farOrbitT;
+        // Keep lines sharp near ground and gracefully thinned across ISS orbital heights (~180..1500)
+        // to avoid sub-pixel ribbon overlaps merging into a white blur.
+        float issBand = smoothstep(140.0, 560.0, uCamDist);
+        float farTorus = smoothstep(1450.0, 3600.0, uCamDist);
+        float widthScale = mix(1.0, 0.56, issBand) + 0.34 * farTorus;
+        vIssAtten = issBand * (1.0 - 0.35 * farTorus);
 
         vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         vec4 clipOther = projectionMatrix * modelViewMatrix * vec4(aOtherPos, 1.0);
@@ -1243,7 +1245,7 @@ export function createMagneticSystem(): MagneticSystem {
         vec2 dir = len > 1e-5 ? delta / len : vec2(1.0, 0.0);
         vec2 perp = vec2(-dir.y, dir.x);
 
-        float pxWidth = max(0.75, mix(1.05, 2.25, aB) * uLineWidth * zoomWidthBoost * (uIsolated > 0.5 ? 1.25 : 1.0) * (1.0 + 0.25 * aIntersect));
+        float pxWidth = max(0.55, mix(0.85, 1.72, aB) * uLineWidth * widthScale * (uIsolated > 0.5 ? 1.15 : 1.0) * (1.0 + 0.14 * aIntersect));
         vec2 pxScale = (pxWidth * uPixelRatio) / max(uResolution, vec2(1.0));
         clip.xy += vec2(perp.x / max(aspect, 0.1), perp.y) * aSide * pxScale * clip.w;
         gl_Position = clip;
@@ -1251,17 +1253,18 @@ export function createMagneticSystem(): MagneticSystem {
     `,
     fragmentShader: `
       uniform float uTime, uDir, uIsolated;
-      varying float vS, vB, vPol, vSide, vIntersect, vZoomBoost;
+      varying float vS, vB, vPol, vSide, vIntersect, vIssAtten;
       void main() {
         float p = vPol * uDir;
         float pulse = 0.56 + 0.44 * sin(vS * 0.018 - uTime * 2.8 * p);
-        vec3 northBlue = vec3(0.18, 0.68, 1.00);
+        vec3 northBlue = vec3(0.16, 0.66, 1.00);
         vec3 southRed = vec3(0.98, 0.24, 0.28);
         vec3 polColor = p >= 0.0 ? northBlue : southRed;
-        polColor = mix(polColor, vec3(1.0), clamp(vIntersect * 0.92, 0.0, 1.0));
-        float edgeAA = 1.0 - smoothstep(0.36, 1.0, abs(vSide));
-        float baseAlpha = mix(0.24, 0.66, vB) * (0.58 + 0.42 * pulse) * edgeAA;
-        float alpha = clamp(baseAlpha * (uIsolated > 0.5 ? 1.24 : 0.84) * (1.0 + 0.36 * vZoomBoost) * (1.0 + 0.35 * vIntersect), 0.0, 0.95);
+        polColor = mix(polColor, vec3(0.92, 0.96, 1.0), clamp(vIntersect * 0.68 * (1.0 - 0.35 * vIssAtten), 0.0, 0.72));
+        float edgeAA = 1.0 - smoothstep(0.28, 0.96, abs(vSide));
+        float baseAlpha = mix(0.22, 0.60, vB) * (0.58 + 0.42 * pulse) * edgeAA;
+        float issFade = mix(1.0, 0.52, vIssAtten);
+        float alpha = clamp(baseAlpha * (uIsolated > 0.5 ? 1.18 : 0.80) * issFade * (1.0 + 0.22 * vIntersect), 0.0, 0.88);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(polColor, alpha);
       }

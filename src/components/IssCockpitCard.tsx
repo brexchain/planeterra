@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Compass,
   Gauge,
   Globe2,
+  Maximize2,
+  Minus,
   Move,
   Orbit,
   Pause,
@@ -22,6 +24,7 @@ interface IssCockpitCardProps {
   rightDockOpen?: boolean;
   onClose: () => void;
   onToggleCockpitView: () => void;
+  onFocusIssOverview: () => void;
   onToggleGlobe: () => void;
   onSetPlaying: (playing: boolean) => void;
   onSetSpeed: (speedMult: number) => void;
@@ -50,6 +53,7 @@ export const IssCockpitCard: React.FC<IssCockpitCardProps> = ({
   rightDockOpen = true,
   onClose,
   onToggleCockpitView,
+  onFocusIssOverview,
   onToggleGlobe,
   onSetPlaying,
   onSetSpeed,
@@ -59,6 +63,7 @@ export const IssCockpitCard: React.FC<IssCockpitCardProps> = ({
   onSetShowFutureArc,
   onClearTrail,
 }) => {
+  const [minimized, setMinimized] = useState(false);
   const { setPanelRef, dragStyle, isDragging, dragHandleProps } = useDraggablePanel();
 
   const blurOnDone = (e: React.SyntheticEvent<HTMLElement>) => {
@@ -70,12 +75,12 @@ export const IssCockpitCard: React.FC<IssCockpitCardProps> = ({
       ref={setPanelRef}
       style={dragStyle}
       aria-label="ISS Live Orbit & Cupola Deck"
-      className={`fixed top-[58px] z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-146px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-cyan-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[96px] z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-184px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-cyan-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
         rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'
       } ${isDragging ? 'ring-1 ring-cyan-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Draggable Header + Upper-Right Red X */}
+      {/* Draggable Header + Minimize (Minus) before Red X */}
       <div
         {...dragHandleProps}
         className="flex items-start justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
@@ -93,36 +98,65 @@ export const IssCockpitCard: React.FC<IssCockpitCardProps> = ({
             Orbit #{iss.orbitCount} · {iss.altKm} km · {iss.speedKmh.toLocaleString('en-US')} km/h
           </div>
         </div>
-        <button
-          type="button"
-          title="Close ISS Panel"
-          aria-label="Close ISS Panel"
-          onClick={(e) => {
-            onClose();
-            blurOnDone(e);
-          }}
-          className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer shrink-0 transition-colors"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            title={minimized ? 'Expand ISS Panel' : 'Minimize ISS Panel'}
+            aria-label={minimized ? 'Expand ISS Panel' : 'Minimize ISS Panel'}
+            onClick={(e) => {
+              setMinimized((p) => !p);
+              blurOnDone(e);
+            }}
+            className="p-1 rounded-md bg-slate-800/90 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+          >
+            {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            title="Close ISS Panel"
+            aria-label="Close ISS Panel"
+            onClick={(e) => {
+              onClose();
+              blurOnDone(e);
+            }}
+            className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
-      {/* Cupola Window View + Disk / Globe Switch */}
-      <div className="grid grid-cols-2 gap-1.5">
+      {!minimized && (
+      <>
+      {/* Cupola Window View + ISS Orbit View + Disk / Globe Switch */}
+      <div className="grid grid-cols-3 gap-1.5">
         <button
           type="button"
           onClick={(e) => {
             onToggleCockpitView();
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border font-semibold cursor-pointer transition-colors ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
             iss.cockpitView
               ? 'bg-emerald-600/90 border-emerald-400 text-white'
               : 'bg-cyan-600/30 border-cyan-400/70 text-cyan-100 hover:bg-cyan-600/45'
           }`}
         >
-          <Video className="w-3.5 h-3.5" />
-          {iss.cockpitView ? 'Exit Cupola' : 'Enter Cupola'}
+          <Video className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{iss.cockpitView ? 'Exit' : 'Cupola'}</span>
+        </button>
+
+        <button
+          type="button"
+          title="Tilted high-altitude ISS view of full orbital path on Earth plane or Globus"
+          onClick={(e) => {
+            onFocusIssOverview();
+            blurOnDone(e);
+          }}
+          className="inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-md border text-[11px] font-semibold bg-amber-500/20 border-amber-400/65 text-amber-100 hover:bg-amber-500/35 cursor-pointer transition-colors"
+        >
+          <Orbit className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          <span className="truncate">ISS View</span>
         </button>
 
         <button
@@ -131,20 +165,20 @@ export const IssCockpitCard: React.FC<IssCockpitCardProps> = ({
             onToggleGlobe();
             blurOnDone(e);
           }}
-          className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border font-semibold cursor-pointer transition-colors ${
+          className={`inline-flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
             globeMode
               ? 'bg-indigo-600/85 border-indigo-400 text-white'
               : 'bg-slate-800/85 border-slate-600/60 text-slate-100 hover:border-cyan-400'
           }`}
         >
-          <Globe2 className="w-3.5 h-3.5" />
-          {globeMode ? 'On 3D Glober' : 'On Flat Disk'}
+          <Globe2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{globeMode ? 'Earth plane view' : 'Globus view'}</span>
         </button>
       </div>
 
       {iss.cockpitView && (
         <div className="px-2 py-1 rounded bg-emerald-950/50 border border-emerald-400/40 text-[10.5px] text-emerald-100 leading-snug">
-          Drag viewport to look from nadir Earth-facing window to orbital horizon · Scroll wheel zooms lens · Switch Disk ↔ Glober anytime.
+          Drag viewport to look from nadir Earth-facing window to orbital horizon · Scroll wheel zooms lens · Switch Earth plane ↔ Globus anytime.
         </div>
       )}
 
@@ -333,6 +367,8 @@ export const IssCockpitCard: React.FC<IssCockpitCardProps> = ({
           </div>
         </div>
       </div>
+      </>
+      )}
     </aside>
   );
 };

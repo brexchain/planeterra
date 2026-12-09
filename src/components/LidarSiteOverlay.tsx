@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Eye, Layers, Move, ScanLine, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Eye, Layers, Maximize2, Minus, Move, ScanLine, X } from 'lucide-react';
 import { LIDAR_ARCHAEOLOGY_SITES, LidarArchaeologySite } from '../data/lidarSites';
 import { fetchNasaLidarTileScan, NasaLidarTileResult } from '../engine/nasaLidarScan';
 import { useDraggablePanel } from '../hooks/useDraggablePanel';
@@ -29,6 +29,7 @@ export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
   const terrainCanvasRef = useRef<HTMLCanvasElement>(null);
   const [scan, setScan] = useState<NasaLidarTileResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [minimized, setMinimized] = useState(false);
 
   const activeIndex = LIDAR_ARCHAEOLOGY_SITES.findIndex(
     (s) => Math.hypot(s.lat - obsLat, s.lon - obsLon) < 0.45
@@ -176,7 +177,7 @@ export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
     <aside
       ref={setPanelRef}
       style={dragStyle}
-      className={`fixed top-[58px] z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-146px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-teal-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
+      className={`fixed top-[96px] z-20 w-[min(332px,calc(100vw-16px))] max-h-[calc(100vh-184px)] overflow-y-auto drawer-scroll bg-[#0a101d]/88 backdrop-blur-md border border-teal-400/45 rounded-xl p-3 shadow-2xl pointer-events-auto space-y-2.5 text-xs transition-[right] duration-150 ${
         rightDockOpen ? 'right-2 md:right-[296px]' : 'right-2 md:right-3'
       } ${isDragging ? 'ring-1 ring-teal-400/75' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
@@ -220,6 +221,18 @@ export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
               )}
               <button
                 type="button"
+                title={minimized ? 'Expand LiDAR Overlay' : 'Minimize LiDAR Overlay'}
+                aria-label={minimized ? 'Expand LiDAR Overlay' : 'Minimize LiDAR Overlay'}
+                onClick={(e) => {
+                  setMinimized((prev) => !prev);
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className="p-1 rounded-md bg-slate-800/85 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
+              >
+                {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
                 title="Close LiDAR Scan Overlay"
                 aria-label="Close LiDAR Scan Overlay"
                 onClick={(e) => {
@@ -233,6 +246,8 @@ export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
             </div>
           </div>
 
+          {!minimized && (
+            <>
           {/* Oblique 3D Bare-Earth LiDAR Profile Canvas */}
           <div className="relative rounded-lg overflow-hidden border border-teal-500/35 bg-[#040914]">
             <canvas
@@ -309,6 +324,8 @@ export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
+            </>
+          )}
         </>
       ) : (
         <div className="space-y-2">
@@ -317,38 +334,56 @@ export const LidarSiteOverlay: React.FC<LidarSiteOverlayProps> = ({
               <ScanLine className="w-3.5 h-3.5 text-teal-400 shrink-0" />
               <span>LiDAR Eye View · Select a Discovery Site</span>
             </div>
-            <button
-              type="button"
-              title="Close LiDAR Overlay"
-              aria-label="Close LiDAR Overlay"
-              onClick={(e) => {
-                onClose();
-                (e.currentTarget as HTMLElement).blur();
-              }}
-              className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <p className="text-[11px] text-slate-300 leading-snug">
-            Pick an archaeological LiDAR site below to stay in Eye View, inspect its 3D bare-earth relief, and see what was discovered beneath vegetation:
-          </p>
-          <div className="max-h-48 overflow-y-auto drawer-scroll grid grid-cols-1 gap-1">
-            {LIDAR_ARCHAEOLOGY_SITES.map((s) => (
+            <div className="flex items-center gap-1 shrink-0">
               <button
-                key={s.id}
                 type="button"
+                title={minimized ? 'Expand LiDAR Overlay' : 'Minimize LiDAR Overlay'}
+                aria-label={minimized ? 'Expand LiDAR Overlay' : 'Minimize LiDAR Overlay'}
                 onClick={(e) => {
-                  onSelectSite(s.id);
+                  setMinimized((prev) => !prev);
                   (e.currentTarget as HTMLElement).blur();
                 }}
-                className="text-left px-2 py-1.5 rounded bg-slate-900/80 border border-slate-700/60 hover:border-teal-400 text-slate-200 cursor-pointer"
+                className="p-1 rounded-md bg-slate-800/85 hover:bg-slate-700 border border-slate-600/60 text-slate-200 cursor-pointer transition-colors"
               >
-                <div className="font-medium text-[11px] truncate">❖ {s.name}</div>
-                <div className="text-[10px] text-slate-400 truncate">{s.region}</div>
+                {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
               </button>
-            ))}
+              <button
+                type="button"
+                title="Close LiDAR Overlay"
+                aria-label="Close LiDAR Overlay"
+                onClick={(e) => {
+                  onClose();
+                  (e.currentTarget as HTMLElement).blur();
+                }}
+                className="p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 border border-rose-400 text-white cursor-pointer transition-colors shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
+          {!minimized && (
+            <>
+              <p className="text-[11px] text-slate-300 leading-snug">
+                Pick an archaeological LiDAR site below to stay in Eye View, inspect its 3D bare-earth relief, and see what was discovered beneath vegetation:
+              </p>
+              <div className="max-h-48 overflow-y-auto drawer-scroll grid grid-cols-1 gap-1">
+                {LIDAR_ARCHAEOLOGY_SITES.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={(e) => {
+                      onSelectSite(s.id);
+                      (e.currentTarget as HTMLElement).blur();
+                    }}
+                    className="text-left px-2 py-1.5 rounded bg-slate-900/80 border border-slate-700/60 hover:border-teal-400 text-slate-200 cursor-pointer"
+                  >
+                    <div className="font-medium text-[11px] truncate">❖ {s.name}</div>
+                    <div className="text-[10px] text-slate-400 truncate">{s.region}</div>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
     </aside>
